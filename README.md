@@ -1,29 +1,50 @@
 # agentir
 
-Offline, read-only, zero-dependency Go (`CGO_ENABLED=0`) forensic collector, SQLite WAL/freelist carver, and RAG poisoning auditor for local AI coding agents.
+**Recover deleted AI coding agent histories, SQLite WAL/rollback-journal frames, and poisoned RAG memory after an incident — completely offline.**
 
-`agentir` complements wire-layer MCP inspection (`agenttap`) by parsing, carving, and normalizing post-incident disk artifacts across workstation profiles and mounted disk images while emitting the exact same **OCSF 1.3+ (`ai_operation`, `record_integrity` SHA-256/HMAC)** event contract alongside **Timesketch JSONL** and **SARIF 2.1.0**.
+When an autonomous coding agent compromises credentials, executes unlogged commands, or leaves truncated local databases behind, wire logs alone rarely survive cleanly on disk. `agentir` (`CGO_ENABLED=0`) opens agent SQLite databases read-only without locking active IDEs, carves deleted rows across B-tree gaps, freelists, orphan `-wal` frames, and `-journal` (`DELETE` & zeroed `PERSIST`) pre-image pages, redacts live credentials deterministically, and correlates host evidence against [agenttap](https://github.com/h4-labs/agenttap) chained wire OCSF logs.
 
-## Capabilities
+## What `agentir` Does
 
-- **Zero-CGO Streaming SQLite3 + WAL + Freelist Carver (`internal/sqlitecarve`):** Opens databases read-only without locking active IDEs, handles uncheckpointed `-wal` frames, carves unallocated leaf cell gaps and freelist pages for deleted records, and recovers rows from `0`-byte truncated DBs paired with orphan `-wal` files.
-- **7 Supported Agent Ecosystems (`internal/parsers`):**
-  - **Cursor IDE & CLI:** Streams `state.vscdb` and `store.db` (+ WAL/freelist carving) with mandatory automatic redaction of `cursorAuth/accessToken` and `cursorAuth/refreshToken`.
-  - **OpenAI Codex:** Dynamically inspects `state_*.sqlite`, `logs_*.sqlite`, `thread_history_*.sqlite`, orphan `-wal`, `sessions/**/rollout-*.jsonl`, and `history.jsonl`, flagging missing transcripts via `AGENTIR-ANTIFORENSICS-001`.
-  - **Claude Code:** Parses active `projects/*/*.jsonl` sessions, post-30-day residual `history.jsonl`, 7-day VS Code `cache/sync-queue.json` backups, and hooks/MCP configs.
-  - **OpenClaw 2.0:** Extracts `openclaw-agent.sqlite` (+ WAL/freelist), cryptographically seals `credentials.enc` (`ENCRYPTED_SEALED`), and audits `memory/*.sqlite` RAG chunks for persistent poisoning payloads (`AGENTIR-RAG-POISON-001`).
-  - **Gemini CLI & Antigravity:** Strictly separates Gemini CLI (`tmp/*/chats`, legacy JSON checkpoints, `.patch` auto-memory inbox) from Antigravity MCP configs to avoid cross-agent false positives.
-  - **Aider & Windsurf:** Honors `.env` `AIDER_*` redirections and emits cryptographic `ENCRYPTED_SEALED` SHA-256 inventories for encrypted Cascade stores without silent omissions.
+- **Zero-CGO Streaming SQLite3 + WAL + Freelist + Rollback-Journal Carver (`internal/sqlitecarve`):** Opens active DBs read-only without acquiring SQLite locks, replays uncheckpointed `-wal` frames, carves unallocated B-tree leaf gaps and freelist pages, and extracts pre-image rows from active rollback `-journal` headers (`d9 d5 05 f9 ...`), `PRAGMA journal_mode=PERSIST` zeroed journals, and orphan `-wal`/`-journal` files paired with `0`-byte databases.
+- **10 Supported AI Coding Agent Ecosystems (`internal/parsers`):**
+  - **Cursor IDE & CLI:** `state.vscdb` and `store.db` (+ WAL/freelist/journal carving) with automatic redaction of `cursorAuth/accessToken` and `cursorAuth/refreshToken`.
+  - **OpenAI Codex:** `state_*.sqlite`, `logs_*.sqlite`, `thread_history_*.sqlite`, orphan sidecars, `sessions/**/rollout-*.jsonl`, and `history.jsonl`, flagging missing transcripts via `AGENTIR-ANTIFORENSICS-001`.
+  - **Claude Code:** Active `projects/*/*.jsonl`, post-30-day residual `history.jsonl`, 7-day VS Code `cache/sync-queue.json`, and hooks/MCP configs.
+  - **OpenClaw 2.0:** `openclaw-agent.sqlite`, SHA-256 sealing of `credentials.enc` (`ENCRYPTED_SEALED`), and `memory/*.sqlite` RAG poisoning detection (`AGENTIR-RAG-POISON-001`).
+  - **Gemini CLI & Antigravity:** Separates Gemini CLI (`tmp/*/chats`, checkpoints, `.patch` auto-memory inbox) from Antigravity MCP configs.
+  - **Aider & Windsurf:** Honors `.env` `AIDER_*` redirections and inventories encrypted Windsurf Cascade protobuf stores via SHA-256 `ENCRYPTED_SEALED`.
+  - **Cline (`saoudrizwan.claude-dev`):** Scans VS Code/Cursor/Windsurf `globalStorage` task `api_conversation_history.json`, `ui_messages.json`, and `settings/cline_mcp_settings.json`.
+  - **Roo Code (`rooveterinaryinc.roo-cline`):** Scans `globalStorage` task histories, `ui_messages.json`, and `settings/mcp_settings.json`.
+  - **GitHub Copilot Chat & CLI:** Parses VS Code `workspaceStorage/*/chatSessions/*.json`, `globalStorage/github.copilot-chat`, `.copilot/session-state/**/events.jsonl`, and `.vscode/mcp.json` / `.copilot/mcp-config.json`.
+- **Cross-Layer Reconciliation & Offline HTML Dossier:**
+  - `agentir reconcile --wire <ocsf.jsonl> --endpoint <case.json>` verifies wire OCSF SHA-256/HMAC integrity and detects unlogged host executions or missing wire records.
+  - `agentir report --case <case.json> [--reconcile <recon.json>] --out dossier.html` renders a zero-CDN, XSS-escaped dark-mode HTML DFIR dossier with live search and severity/agent filters.
 - **Fleet Artifacts:** Ready-to-import Velociraptor VQL ([Generic.Forensics.AICodingAgents.yaml](artifacts/velociraptor/Generic.Forensics.AICodingAgents.yaml)) and KAPE targets ([Aider.tkape](artifacts/kape/Aider.tkape), [OpenClaw.tkape](artifacts/kape/OpenClaw.tkape)).
+
+## Quick Start
+
+```bash
+go build -o agentir ./cmd/agentir
+
+# 1. Collect & carve across a user home or mounted disk image root
+./agentir collect --root /mnt/evidence/home/dev --out case.json --ocsf endpoint.ocsf.jsonl
+
+# 2. Correlate agenttap wire OCSF telemetry against endpoint artifacts
+./agentir reconcile --wire wire.ocsf.jsonl --endpoint case.json --out recon.json
+
+# 3. Render offline interactive HTML DFIR dossier
+./agentir report --case case.json --reconcile recon.json --out dossier.html
+```
 
 ## Honest Limits
 
-- **Encrypted Stores & Cloud-Only Agents:** Encrypted `credentials.enc` (OpenClaw), Windsurf Cascade protobuf stores, and remote Cloud Agent VM transcripts cannot be decrypted offline without host keychain material. `agentir` inventories these deterministically as `ENCRYPTED_SEALED` with SHA-256 hashes rather than silently skipping them.
-- **Secure-Delete Enabled DBs:** If an agent sets `PRAGMA secure_delete = ON` or executes `VACUUM`, deleted SQLite B-tree/freelist payloads are zero-filled on disk and cannot be carved from database pages.
+- **Encrypted Stores & Cloud-Only Agents:** Encrypted `credentials.enc` (OpenClaw), Windsurf Cascade protobuf stores, and remote Cloud Agent VM transcripts cannot be decrypted offline without host keychain material. `agentir` records these deterministically as `ENCRYPTED_SEALED` with SHA-256 hashes rather than silently skipping them.
+- **Secure-Delete Enabled DBs:** If an agent sets `PRAGMA secure_delete = ON` or executes `VACUUM`, deleted SQLite B-tree/freelist payloads are zero-filled on disk and cannot be carved from database pages. Note that pre-image pages written prior to zeroing in `PERSIST` rollback journals may still survive until overwritten.
 
 ## Verification
 
 ```bash
 go vet ./...
-go test -race -cover ./...
+go test -race -cover -count=1 ./...
 ```

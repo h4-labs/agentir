@@ -115,25 +115,40 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 			// Carve SQLite freelist for deleted pages/records.
 			rows = append(rows, CarveFreelist(f, st.Size(), hdr, walPages)...)
 			// Walk all historical WAL frames to surface deleted/overwritten commits absent from latest state.
+			liveText := make(map[string]bool)
+			for _, r := range rows {
+				if k := firstUsefulText(r.Values); k != "" {
+					liveText[k] = true
+				}
+			}
 			if walSnap != nil && len(walSnap.AllFrames) > 0 {
-				liveText := make(map[string]bool)
-				for _, r := range rows {
+				walHist := carveHistoricalWALFrames(walSnap, hdr.TextEncoding, liveText)
+				for _, r := range walHist {
 					if k := firstUsefulText(r.Values); k != "" {
 						liveText[k] = true
 					}
 				}
-				rows = append(rows, carveHistoricalWALFrames(walSnap, hdr.TextEncoding, liveText)...)
+				rows = append(rows, walHist...)
 			}
+			rows = append(rows, CarveRollbackJournal(dbPath+"-journal", hdr.PageSize, hdr.TextEncoding, liveText)...)
 			return rows, walSnap, nil
 		}
 	}
 
-	// Main DB is 0-byte/truncated/corrupt -> carve directly from orphan -wal frames!
+	// Main DB is 0-byte/truncated/corrupt -> carve directly from orphan -wal frames or orphan -journal!
+	liveText := make(map[string]bool)
 	if walSnap != nil && len(walSnap.AllFrames) > 0 {
-		rows = append(rows, carveHistoricalWALFrames(walSnap, 1, nil)...)
+		for _, r := range carveHistoricalWALFrames(walSnap, 1, nil) {
+			if k := firstUsefulText(r.Values); k != "" {
+				liveText[k] = true
+			}
+			rows = append(rows, r)
+		}
+	}
+	rows = append(rows, CarveRollbackJournal(dbPath+"-journal", 4096, 1, liveText)...)
+	if len(rows) > 0 || (walSnap != nil && len(walSnap.AllFrames) > 0) {
 		return rows, walSnap, nil
 	}
-
 	return rows, walSnap, ErrEmptyDB
 }
 

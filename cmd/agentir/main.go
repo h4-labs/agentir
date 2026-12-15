@@ -11,11 +11,12 @@ import (
 
 	"github.com/h4-labs/agentir/internal/parsers"
 	"github.com/h4-labs/agentir/internal/reconcile"
+	"github.com/h4-labs/agentir/internal/report"
 	"github.com/h4-labs/agentir/internal/sqlitecarve"
 	"github.com/h4-labs/agentir/internal/telemetry"
 )
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 func main() {
 	telemetry.ProductVersion = version
@@ -34,6 +35,8 @@ func main() {
 		os.Exit(runVerifyChain(os.Args[2:]))
 	case "reconcile":
 		os.Exit(runReconcile(os.Args[2:]))
+	case "report":
+		os.Exit(runReport(os.Args[2:]))
 	case "version", "-v", "--version":
 		fmt.Printf("agentir %s\n", version)
 	case "help", "-h", "--help":
@@ -46,12 +49,13 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `agentir — Offline DFIR parser, SQLite WAL/freelist carver, and RAG poisoning auditor for AI coding agents
+	fmt.Fprintln(os.Stderr, `agentir — Offline DFIR parser, SQLite WAL/freelist/journal carver, and RAG poisoning auditor for AI coding agents
 
 Usage:
-  agentir collect [flags]                        Collect, carve, redact secrets, and hunt across 7 AI coding agents
+  agentir collect [flags]                        Collect, carve, redact secrets, and hunt across 10 AI coding agents
   agentir reconcile --wire <f> --endpoint <f>    Correlate agenttap wire OCSF against endpoint CaseReport
-  agentir carve-sqlite --db <file> [flags]       Read-only B-Tree, freelist, unallocated, and orphan WAL SQLite carver
+  agentir report --case <f> [--reconcile <f>]    Render zero-CDN interactive HTML DFIR dossier
+  agentir carve-sqlite --db <file> [flags]       Read-only B-Tree, freelist, unallocated, WAL, and -journal SQLite carver
   agentir audit-rag --db <memory.sqlite>         Audit OpenClaw/agent local SQLite RAG memory for prompt poisoning
   agentir verify-chain --ocsf <file>             Verify record_integrity SHA-256 / HMAC chain
   agentir version                                Print version`)
@@ -294,5 +298,60 @@ func runReconcile(args []string) int {
 	if *strict && (!rep.WireChainValid || len(rep.Discrepancies) > 0) {
 		return 3
 	}
+	return 0
+}
+
+func runReport(args []string) int {
+	fs := flag.NewFlagSet("report", flag.ContinueOnError)
+	casePath := fs.String("case", "", "Path to agentir CaseReport JSON file")
+	reconPath := fs.String("reconcile", "", "Optional path to agentir reconcile Report JSON file")
+	outPath := fs.String("out", "", "Optional output path for HTML DFIR dossier (stdout if omitted)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *casePath == "" {
+		fmt.Fprintln(os.Stderr, "report requires --case <case.json>")
+		return 2
+	}
+
+	cb, err := os.ReadFile(*casePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentir report: read case: %v\n", err)
+		return 1
+	}
+	var caseRep parsers.CaseReport
+	if err := json.Unmarshal(cb, &caseRep); err != nil {
+		fmt.Fprintf(os.Stderr, "agentir report: parse CaseReport: %v\n", err)
+		return 1
+	}
+
+	var reconRep *reconcile.Report
+	if *reconPath != "" {
+		rb, err := os.ReadFile(*reconPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentir report: read reconcile: %v\n", err)
+			return 1
+		}
+		var rr reconcile.Report
+		if err := json.Unmarshal(rb, &rr); err != nil {
+			fmt.Fprintf(os.Stderr, "agentir report: parse reconcile Report: %v\n", err)
+			return 1
+		}
+		reconRep = &rr
+	}
+
+	htmlOut, err := report.RenderHTML(&caseRep, reconRep, version)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentir report: render: %v\n", err)
+		return 1
+	}
+	if *outPath != "" {
+		if err := os.WriteFile(*outPath, []byte(htmlOut), 0600); err != nil {
+			fmt.Fprintf(os.Stderr, "agentir report: write output: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	_, _ = os.Stdout.WriteString(htmlOut)
 	return 0
 }
