@@ -1,0 +1,19 @@
+title: Codex AI Agent Transcript Anti-Forensics Deletion
+id: d1f01002-4b11-9001-aabb-000000000002
+status: test
+description: Detects OpenAI Codex thread or history identifiers present without a matching rollout transcript file.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: endpoint_ai_forensics
+  product: agentir
+detection:
+  selection:
+    violation_rules|contains: AGENTIR-ANTIFORENSICS-001
+  condition: selection
+falsepositives:
+  - Manual partial cleanup of archived sessions directory
+level: high
+tags:
+  - attack.defense_evasion
+  - attack.t1070.004

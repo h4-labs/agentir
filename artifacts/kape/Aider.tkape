@@ -1,0 +1,23 @@
+Description: Aider AI Coding Assistant History and Cache
+Author: h4sec
+Version: 1.0
+Id: 73ad316e-8c84-4c83-85c1-60b1b5e62501
+RecreateDirectories: true
+Targets:
+    -
+        Name: Aider Chat History
+        Category: Apps
+        Path: C:\Users\*
+        FileMask: .aider.chat.history.md
+        Recursive: true
+    -
+        Name: Aider Input History
+        Category: Apps
+        Path: C:\Users\*
+        FileMask: .aider.input.history
+        Recursive: true
+    -
+        Name: Aider Tags Cache
+        Category: Apps
+        Path: C:\Users\*\.aider.tags.cache.v4
+        Recursive: true

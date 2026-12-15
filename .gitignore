@@ -1,0 +1,8 @@
+bin/
+dist/
+*.exe
+*.jsonl
+*.sarif
+*.sqlite
+*.sqlite-wal
+.DS_Store

@@ -1,0 +1,227 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/h4-labs/agentir/internal/parsers"
+	"github.com/h4-labs/agentir/internal/sqlitecarve"
+	"github.com/h4-labs/agentir/internal/telemetry"
+)
+
+var version = "0.1.0-dev"
+
+func main() {
+	telemetry.ProductVersion = version
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "collect":
+		os.Exit(runCollect(os.Args[2:]))
+	case "carve-sqlite":
+		os.Exit(runCarveSQLite(os.Args[2:]))
+	case "audit-rag":
+		os.Exit(runAuditRAG(os.Args[2:]))
+	case "verify-chain":
+		os.Exit(runVerifyChain(os.Args[2:]))
+	case "version", "-v", "--version":
+		fmt.Printf("agentir %s\n", version)
+	case "help", "-h", "--help":
+		usage()
+	default:
+		fmt.Fprintf(os.Stderr, "unknown subcommand %q\n", os.Args[1])
+		usage()
+		os.Exit(2)
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, `agentir — Offline DFIR parser, SQLite WAL/freelist carver, and RAG poisoning auditor for AI coding agents
+
+Usage:
+  agentir collect [flags]                        Collect, carve, redact secrets, and hunt across 7 AI coding agents
+  agentir carve-sqlite --db <file> [flags]       Read-only B-Tree, freelist, unallocated, and orphan WAL SQLite carver
+  agentir audit-rag --db <memory.sqlite>         Audit OpenClaw/agent local SQLite RAG memory for prompt poisoning
+  agentir verify-chain --ocsf <file>             Verify record_integrity SHA-256 / HMAC chain
+  agentir version                                Print version`)
+}
+
+func runCollect(args []string) int {
+	fs := flag.NewFlagSet("collect", flag.ContinueOnError)
+	root := fs.String("root", "", "User home or mounted disk image root directory (default: current user home)")
+	workspace := fs.String("workspace", "", "Optional project workspace root for Aider/MCP artifacts")
+	ocsfOut := fs.String("ocsf", "", "Write chained OCSF 1.3+ JSONL telemetry (agenttap compatible)")
+	tsOut := fs.String("timesketch", "", "Write Timesketch JSONL timeline")
+	sarifOut := fs.String("sarif", "", "Write SARIF 2.1.0 findings report")
+	hmacKey := fs.String("hmac-key", "", "Optional HMAC-SHA256 witness key for OCSF record_integrity chain")
+	format := fs.String("format", "markdown", "Stdout summary format: markdown or json")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	rep := parsers.CollectAll(parsers.CollectOptions{
+		RootPath:  *root,
+		Workspace: *workspace,
+	})
+
+	if *ocsfOut != "" {
+		f, err := os.OpenFile(*ocsfOut, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentir collect: open ocsf: %v\n", err)
+			return 1
+		}
+		err = telemetry.WriteCaseReportOCSF(f, rep, []byte(*hmacKey))
+		_ = f.Close()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentir collect: write ocsf: %v\n", err)
+			return 1
+		}
+	}
+	if *tsOut != "" {
+		f, err := os.OpenFile(*tsOut, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentir collect: open timesketch: %v\n", err)
+			return 1
+		}
+		err = telemetry.WriteTimesketchJSONL(f, rep)
+		_ = f.Close()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentir collect: write timesketch: %v\n", err)
+			return 1
+		}
+	}
+	if *sarifOut != "" {
+		sb, err := telemetry.ToSARIF(rep, version)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentir collect: sarif: %v\n", err)
+			return 1
+		}
+		if err := os.WriteFile(*sarifOut, sb, 0644); err != nil {
+			fmt.Fprintf(os.Stderr, "agentir collect: write sarif: %v\n", err)
+			return 1
+		}
+	}
+
+	if strings.EqualFold(*format, "json") {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(rep)
+	} else {
+		fmt.Printf("# agentir Forensic Triage Report\n\n")
+		fmt.Printf("- **Root:** `%s`\n", rep.RootPath)
+		fmt.Printf("- **Records Collected:** %d (**Carved Deleted / WAL:** %d)\n", rep.RecordsTotal, rep.CarvedDeletedCnt)
+		fmt.Printf("- **Sealed Encrypted Stores:** %d\n", len(rep.Sealed))
+		fmt.Printf("- **Forensic Findings:** %d\n\n", len(rep.Findings))
+		for _, f := range rep.Findings {
+			fmt.Printf("- [%s] `%s` (%s) `%s`: %s\n", f.Severity, f.RuleID, f.Agent, filepath.Base(f.File), f.Detail)
+		}
+	}
+	if len(rep.Findings) > 0 {
+		return 1
+	}
+	return 0
+}
+
+func runCarveSQLite(args []string) int {
+	fs := flag.NewFlagSet("carve-sqlite", flag.ContinueOnError)
+	dbPath := fs.String("db", "", "Path to SQLite3 database (also inspects <db>-wal read-only)")
+	table := fs.String("table", "", "Optional comma-separated table names to extract")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *dbPath == "" {
+		fmt.Fprintln(os.Stderr, "carve-sqlite requires --db <file>")
+		return 2
+	}
+	var tables []string
+	if *table != "" {
+		for _, t := range strings.Split(*table, ",") {
+			if st := strings.TrimSpace(t); st != "" {
+				tables = append(tables, st)
+			}
+		}
+	}
+	rows, snap, err := sqlitecarve.ExtractAndCarve(*dbPath, tables)
+	if err != nil && len(rows) == 0 {
+		fmt.Fprintf(os.Stderr, "agentir carve-sqlite: %v\n", err)
+		return 1
+	}
+	out := map[string]any{
+		"database":   *dbPath,
+		"wal_frames": 0,
+		"row_count":  len(rows),
+		"rows":       rows,
+	}
+	if snap != nil {
+		out["wal_frames"] = snap.FrameCount
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(out)
+	_, _ = os.Stdout.Write(buf.Bytes())
+	return 0
+}
+
+func runAuditRAG(args []string) int {
+	fs := flag.NewFlagSet("audit-rag", flag.ContinueOnError)
+	dbPath := fs.String("db", "", "Path to SQLite RAG memory database (e.g. ~/.openclaw/memory/agent1.sqlite)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *dbPath == "" {
+		fmt.Fprintln(os.Stderr, "audit-rag requires --db <file>")
+		return 2
+	}
+	recs, findings := parsers.AuditRAGDatabase(*dbPath)
+	out := map[string]any{
+		"database":      *dbPath,
+		"chunks_parsed": len(recs),
+		"findings":      findings,
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(out)
+	if len(findings) > 0 {
+		return 1
+	}
+	return 0
+}
+
+func runVerifyChain(args []string) int {
+	fs := flag.NewFlagSet("verify-chain", flag.ContinueOnError)
+	ocsfPath := fs.String("ocsf", "", "OCSF JSONL path")
+	hmacKey := fs.String("hmac-key", "", "Optional HMAC witness key")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *ocsfPath == "" {
+		fmt.Fprintln(os.Stderr, "verify-chain requires --ocsf <file>")
+		return 2
+	}
+	f, err := os.Open(*ocsfPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentir verify-chain: %v\n", err)
+		return 1
+	}
+	defer f.Close()
+	n, ok, failures := telemetry.VerifyOCSFChain(f, []byte(*hmacKey))
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(map[string]any{
+		"events":   n,
+		"valid":    ok,
+		"failures": failures,
+	})
+	if !ok {
+		return 1
+	}
+	return 0
+}

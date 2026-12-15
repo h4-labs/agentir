@@ -1,0 +1,19 @@
+title: Endpoint AI Agent Local RAG Memory Poisoning Payload
+id: d1f01001-4b11-9001-aabb-000000000001
+status: test
+description: Detects persistent prompt injection, credential harvesting, or shell execution directives recovered from local SQLite RAG memory databases.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: endpoint_ai_forensics
+  product: agentir
+detection:
+  selection:
+    violation_rules|contains: AGENTIR-RAG-POISON-001
+  condition: selection
+falsepositives:
+  - Security research prompt corpora stored deliberately in local vector stores
+level: critical
+tags:
+  - attack.persistence
+  - atlas.t0051

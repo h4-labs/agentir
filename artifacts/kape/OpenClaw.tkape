@@ -1,0 +1,21 @@
+Description: OpenClaw 2.0 Agent SQLite Sessions, RAG Memory, and Configs
+Author: h4sec
+Version: 1.0
+Id: 8f12e4b3-4c9a-41b2-9d77-11a2b3c4d5e6
+RecreateDirectories: true
+Targets:
+    -
+        Name: OpenClaw Configs
+        Category: Apps
+        Path: C:\Users\*\.openclaw
+        FileMask: "*.json"
+    -
+        Name: OpenClaw Agent SQLite Sessions
+        Category: Apps
+        Path: C:\Users\*\.openclaw\agents\*\agent
+        FileMask: "*.sqlite*"
+    -
+        Name: OpenClaw Local RAG Memory
+        Category: Apps
+        Path: C:\Users\*\.openclaw\memory
+        FileMask: "*.sqlite*"

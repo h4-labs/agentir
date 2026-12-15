@@ -1,0 +1,32 @@
+name: Generic.Forensics.AICodingAgents
+description: |
+  Collects and hashes local AI coding agent forensic configurations, hooks,
+  session indexes, and shadow MCP server definitions across Windows/Linux/macOS
+  endpoints without executing agent binaries or exporting plaintext credentials.
+author: h4sec
+type: CLIENT
+
+sources:
+  - name: AgentFilesInventory
+    query: |
+      LET Targets <= glob(globs=[
+        "/home/*/.claude/history.jsonl",
+        "/home/*/.claude/settings.json",
+        "/home/*/.claude/cache/sync-queue.json",
+        "/home/*/.codex/history/history.jsonl",
+        "/home/*/.codex/config.toml",
+        "/home/*/.cursor/hooks.json",
+        "/home/*/.cursor/mcp.json",
+        "/home/*/.openclaw/openclaw.json",
+        "/home/*/.gemini/config/mcp_config.json",
+        "C:/Users/*/.claude/history.jsonl",
+        "C:/Users/*/.claude/settings.json",
+        "C:/Users/*/.codex/history/history.jsonl",
+        "C:/Users/*/.codex/config.toml",
+        "C:/Users/*/.cursor/hooks.json",
+        "C:/Users/*/.cursor/mcp.json",
+        "C:/Users/*/.openclaw/openclaw.json",
+        "C:/Users/*/.gemini/config/mcp_config.json"
+      ])
+      SELECT OSPath, Size, Mtime, hash(path=OSPath).SHA256 AS SHA256
+      FROM Targets
