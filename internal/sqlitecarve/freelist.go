@@ -62,7 +62,7 @@ func carveFreedOrLeafPage(r io.ReaderAt, fileSize int64, hdr DBHeader, page []by
 				if !ok {
 					continue
 				}
-				vals, recOK := DecodeRecord(payload)
+				vals, recOK := DecodeRecordWithEncoding(payload, hdr.TextEncoding)
 				if !recOK {
 					continue
 				}
@@ -82,7 +82,7 @@ func carveFreedOrLeafPage(r io.ReaderAt, fileSize int64, hdr DBHeader, page []by
 	}
 
 	// Slide across raw page bytes for unlinked/overwritten deleted SQLite records.
-	for _, rec := range CarvePageRecords(page, pageNo, src, 0) {
+	for _, rec := range CarvePageRecordsWithEncoding(page, pageNo, src, 0, hdr.TextEncoding) {
 		k := firstUsefulText(rec.Values)
 		if k != "" && seenPayload[k] {
 			continue

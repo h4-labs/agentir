@@ -14,9 +14,10 @@ import (
 	"time"
 
 	"github.com/h4-labs/agentir/internal/parsers"
+	"github.com/h4-labs/agentir/rules"
 )
 
-var ProductVersion = "0.1.0-dev"
+var ProductVersion = "0.2.0"
 
 // Violation mirrors agenttap's deterministic violation block for unified OCSF ingestion.
 type Violation struct {
@@ -177,22 +178,30 @@ func (w *OCSFWriter) WriteEvent(ev OCSFEvent) error {
 }
 
 // WriteCaseReportOCSF converts collected records and findings into chained OCSF 1.3+ JSONL events
-// readable directly by `agenttap replay --verify-chain` or downstream SIEM pipelines.
+// enriched with embedded Sigma v2 detections prior to cryptographic hash computation.
 func WriteCaseReportOCSF(w io.Writer, rep *parsers.CaseReport, hmacKey []byte) error {
+	eng, _ := LoadSigmaFS(rules.EmbeddedSigmaFS, "sigma/agentir")
+	return WriteCaseReportOCSFWithSigma(w, rep, hmacKey, eng)
+}
+
+// WriteCaseReportOCSFWithSigma writes chained OCSF events evaluated against eng prior to hashing.
+func WriteCaseReportOCSFWithSigma(w io.Writer, rep *parsers.CaseReport, hmacKey []byte, eng *SigmaEngine) error {
 	ow := NewOCSFWriter(w, hmacKey)
 	now := time.Now().UTC()
 
 	for _, r := range rep.Records {
+		evTime := parseEventTime(r.Timestamp, rep.GeneratedAt, now)
+		act := actionFromRecord(r)
 		ev := OCSFEvent{
-			Time:         now.UnixMilli(),
-			TimeISO:      now.Format(time.RFC3339Nano),
+			Time:         evTime.UnixMilli(),
+			TimeISO:      evTime.Format(time.RFC3339Nano),
 			ClassUID:     2004,
 			ClassName:    "Detection Finding",
 			CategoryUID:  2,
 			ActivityName: "dfir." + r.RecordType,
 			SeverityID:   1,
 			Severity:     "Informational",
-			Action:       actionFromRecord(r),
+			Action:       act,
 			Profiles:     []string{"ai_operation", "record_integrity"},
 			MCP: OCSFMCPContext{
 				EventType:    "mcp.tool_call",
@@ -214,6 +223,31 @@ func WriteCaseReportOCSF(w io.Writer, rep *parsers.CaseReport, hmacKey []byte) e
 				SessionUID: r.SessionID,
 			},
 		}
+		if eng != nil {
+			redStr := "false"
+			if r.RedactedSecret {
+				redStr = "true"
+			}
+			delStr := "false"
+			if r.RecoveredDel {
+				delStr = "true"
+			}
+			matches := eng.Evaluate(map[string]string{
+				"action":            act,
+				"activity_name":     ev.ActivityName,
+				"tool_name":         r.ToolName,
+				"method":            r.RecordType,
+				"arguments_raw":     r.MessagePreview + " " + r.CommandOrPath,
+				"redacted_secret":   redStr,
+				"recovered_deleted": delStr,
+			})
+			if len(matches) > 0 {
+				ev.SigmaMatches = matches
+				if ev.SeverityID < 3 {
+					ev.SeverityID, ev.Severity = 3, "Medium"
+				}
+			}
+		}
 		ev.Metadata.Version = "1.3.0"
 		ev.Metadata.Product.Name = "agentir"
 		ev.Metadata.Product.VendorName = "h4-labs"
@@ -224,10 +258,11 @@ func WriteCaseReportOCSF(w io.Writer, rep *parsers.CaseReport, hmacKey []byte) e
 	}
 
 	for _, f := range rep.Findings {
+		evTime := parseEventTime("", rep.GeneratedAt, now)
 		sevID, sevName := rankSev(f.Severity)
 		ev := OCSFEvent{
-			Time:         now.UnixMilli(),
-			TimeISO:      now.Format(time.RFC3339Nano),
+			Time:         evTime.UnixMilli(),
+			TimeISO:      evTime.Format(time.RFC3339Nano),
 			ClassUID:     2004,
 			ClassName:    "Detection Finding",
 			CategoryUID:  2,
@@ -257,6 +292,14 @@ func WriteCaseReportOCSF(w io.Writer, rep *parsers.CaseReport, hmacKey []byte) e
 				Detail:   f.Detail,
 			}},
 		}
+		if eng != nil {
+			ev.SigmaMatches = eng.Evaluate(map[string]string{
+				"action":          "Detected",
+				"activity_name":   ev.ActivityName,
+				"violation_rules": f.RuleID,
+				"arguments_raw":   f.Detail + " " + f.File,
+			})
+		}
 		ev.Metadata.Version = "1.3.0"
 		ev.Metadata.Product.Name = "agentir"
 		ev.Metadata.Product.VendorName = "h4-labs"
@@ -268,11 +311,30 @@ func WriteCaseReportOCSF(w io.Writer, rep *parsers.CaseReport, hmacKey []byte) e
 	return nil
 }
 
+func parseEventTime(primaryTS, fallbackTS string, now time.Time) time.Time {
+	for _, candidate := range []string{primaryTS, fallbackTS} {
+		s := strings.TrimSpace(candidate)
+		if s == "" {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			return t.UTC()
+		}
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return t.UTC()
+		}
+	}
+	return now
+}
+
 // WriteTimesketchJSONL emits normalized timeline rows consumable directly by Timesketch.
 func WriteTimesketchJSONL(w io.Writer, rep *parsers.CaseReport) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, r := range rep.Records {
 		ts := r.Timestamp
+		if ts == "" {
+			ts = rep.GeneratedAt
+		}
 		if ts == "" {
 			ts = now
 		}
@@ -283,6 +345,7 @@ func WriteTimesketchJSONL(w io.Writer, rep *parsers.CaseReport) error {
 			"agent":             r.Agent,
 			"artifact_source":   r.ArtifactSource,
 			"record_type":       r.RecordType,
+			"tool_name":         r.ToolName,
 			"recovered_deleted": r.RecoveredDel,
 			"redacted_secret":   r.RedactedSecret,
 			"source_file":       r.SourceFile,
@@ -389,9 +452,13 @@ func VerifyOCSFChain(r io.Reader, hmacKey []byte) (int, bool, []string) {
 						c = &st{}
 						chains[ri.ChainUID] = c
 					}
-					if ri.Seq != c.seq+1 || ri.PrevEventHash != c.hash || ri.EventHash != CanonicalEventHash(ev) {
+					if ri.Seq <= c.seq || ri.Seq != c.seq+1 {
 						valid = false
-						failures = append(failures, fmt.Sprintf("chain break at seq=%d", ri.Seq))
+						failures = append(failures, fmt.Sprintf("chain sequence regression or gap at seq=%d (expected %d)", ri.Seq, c.seq+1))
+					}
+					if ri.PrevEventHash != c.hash || ri.EventHash != CanonicalEventHash(ev) {
+						valid = false
+						failures = append(failures, fmt.Sprintf("chain break or payload tamper at seq=%d", ri.Seq))
 					}
 					if len(hmacKey) > 0 && !hmac.Equal([]byte(ri.HMACSHA256), []byte(ComputeEventHMAC(hmacKey, ri.ChainUID, ri.Seq, ri.PrevEventHash, ri.EventHash))) {
 						valid = false
@@ -405,6 +472,10 @@ func VerifyOCSFChain(r io.Reader, hmacKey []byte) (int, bool, []string) {
 		if err != nil {
 			break
 		}
+	}
+	if total == 0 {
+		valid = false
+		failures = append(failures, "empty OCSF log: zero events verified")
 	}
 	return total, valid, failures
 }

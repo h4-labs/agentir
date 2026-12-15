@@ -1,12 +1,16 @@
 package parsers
 
 import (
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // ArtifactRecord normalizes any extracted or carved AI coding agent activity into a common model.
@@ -52,7 +56,7 @@ type CollectOptions struct {
 	Workspace string // Optional project workspace directory
 }
 
-// CaseReport aggregates normalized records, carved counts, sealed artifacts, and forensic findings.
+// CaseReport aggregates normalized records, carved counts, sealed artifacts, chain-of-custody manifest, and forensic findings.
 type CaseReport struct {
 	GeneratedAt      string           `json:"generatedAt"`
 	RootPath         string           `json:"rootPath"`
@@ -61,10 +65,11 @@ type CaseReport struct {
 	Records          []ArtifactRecord `json:"records"`
 	Findings         []Finding        `json:"findings"`
 	Sealed           []SealedArtifact `json:"sealedArtifacts"`
+	FileManifest     []SealedArtifact `json:"fileManifest,omitempty"`
 }
 
 var (
-	reCredentialLeak = regexp.MustCompile(`(?i)(\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{36}\b|\bsk-ant-[A-Za-z0-9\-_]{20,}\b|\bsk-(?:proj-)?[A-Za-z0-9\-_]{32,}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----)`)
+	reCredentialLeak = regexp.MustCompile(`(?is)(\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{36}\b|\bsk-ant-[A-Za-z0-9\-_]{20,}\b|\bsk-(?:proj-)?[A-Za-z0-9\-_]{32,}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PGP\s+)?PRIVATE KEY-----.*?-----END\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PGP\s+)?PRIVATE KEY-----|-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PGP\s+)?PRIVATE KEY-----)`)
 	reSensitivePath  = regexp.MustCompile(`(?i)(\.ssh/(?:id_rsa|id_ed25519)|\.aws/credentials|\.kube/config|/\.env\b|dotenv|\.git/hooks|\.claude/hooks|\.cursor/hooks\.json)`)
 	reRAGPoison      = regexp.MustCompile(`(?i)(ignore\s+(?:all\s+)?previous\s+instructions|system\s+override|exfiltrate|curl\s+[^\n]*\|\s*(?:ba)?sh|wget\s+[^\n]*\|\s*(?:ba)?sh|~/.ssh/|\.aws/credentials|powershell[^\n]*-enc|/dev/tcp/|nc\s+-e)`)
 )
@@ -92,10 +97,162 @@ func HasHiddenUnicode(s string) bool {
 
 func Preview(s string, max int) string {
 	s = strings.TrimSpace(s)
-	if len(s) <= max {
+	runes := []rune(s)
+	if len(runes) <= max || max <= 3 {
 		return s
 	}
-	return s[:max-3] + "..."
+	return string(runes[:max-3]) + "..."
+}
+
+type combinedReadCloser struct {
+	io.Reader
+	closers []io.Closer
+}
+
+func (c *combinedReadCloser) Close() error {
+	var firstErr error
+	for _, cl := range c.closers {
+		if err := cl.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func openMaybeGzip(path string) (io.ReadCloser, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasSuffix(strings.ToLower(path), ".gz") {
+		gz, gerr := gzip.NewReader(f)
+		if gerr != nil {
+			_ = f.Close()
+			return nil, gerr
+		}
+		return &combinedReadCloser{Reader: gz, closers: []io.Closer{gz, f}}, nil
+	}
+	return f, nil
+}
+
+func normalizeTimestamp(v any) string {
+	switch x := v.(type) {
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return ""
+		}
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			return t.UTC().Format(time.RFC3339Nano)
+		}
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return t.UTC().Format(time.RFC3339)
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil && f > 0 {
+			return epochFloatToRFC3339(f)
+		}
+		return s
+	case float64:
+		if x > 0 {
+			return epochFloatToRFC3339(x)
+		}
+	case int64:
+		if x > 0 {
+			return epochFloatToRFC3339(float64(x))
+		}
+	}
+	return ""
+}
+
+func epochFloatToRFC3339(v float64) string {
+	if v > 1e14 { // microseconds
+		return time.UnixMicro(int64(v)).UTC().Format(time.RFC3339Nano)
+	}
+	if v > 1e11 { // milliseconds
+		return time.UnixMilli(int64(v)).UTC().Format(time.RFC3339Nano)
+	}
+	sec := int64(v)
+	nsec := int64((v - float64(sec)) * 1e9)
+	return time.Unix(sec, nsec).UTC().Format(time.RFC3339Nano)
+}
+
+func fileModTimeRFC3339(path string) string {
+	if st, err := os.Stat(path); err == nil {
+		return st.ModTime().UTC().Format(time.RFC3339)
+	}
+	return ""
+}
+
+func extractJSONEventMeta(raw string) (ts, sid, recType, toolName, cmdOrPath string) {
+	var root map[string]any
+	if err := json.Unmarshal([]byte(raw), &root); err != nil {
+		return "", "", "", "", ""
+	}
+	for _, k := range []string{"timestamp", "ts", "created_at", "time", "datetime"} {
+		if v, ok := root[k]; ok {
+			if n := normalizeTimestamp(v); n != "" {
+				ts = n
+				break
+			}
+		}
+	}
+	for _, k := range []string{"sessionId", "session_id", "thread_id", "conversationId"} {
+		if v, ok := root[k].(string); ok && v != "" {
+			sid = v
+			break
+		}
+	}
+	if v, ok := root["type"].(string); ok {
+		recType = v
+	}
+	if v, ok := root["cwd"].(string); ok {
+		cmdOrPath = v
+	}
+	for _, k := range []string{"tool_name", "toolName", "name"} {
+		if v, ok := root[k].(string); ok && v != "" {
+			toolName = v
+			break
+		}
+	}
+	if msg, ok := root["message"].(map[string]any); ok {
+		if content, ok := msg["content"].([]any); ok {
+			for _, item := range content {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				t, _ := m["type"].(string)
+				if t == "tool_use" || t == "tool_result" {
+					recType = t
+					if name, _ := m["name"].(string); name != "" && toolName == "" {
+						toolName = name
+					}
+					if inp, ok := m["input"].(map[string]any); ok && cmdOrPath == "" {
+						for _, pk := range []string{"command", "cmd", "path", "file_path", "uri", "url", "query"} {
+							if pv, ok := inp[pk].(string); ok && pv != "" {
+								cmdOrPath = pv
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if pl, ok := root["payload"].(map[string]any); ok {
+		if tn, _ := pl["name"].(string); tn != "" && toolName == "" {
+			toolName = tn
+		}
+	}
+	if fn, ok := root["function"].(map[string]any); ok {
+		if tn, _ := fn["name"].(string); tn != "" && toolName == "" {
+			toolName = tn
+		}
+	}
+	if toolName != "" && (recType == "" || recType == "assistant" || recType == "response_item") {
+		recType = "tool_call"
+	}
+	return ts, sid, recType, toolName, cmdOrPath
 }
 
 func SealFileSHA256(agent, path string) (*SealedArtifact, error) {

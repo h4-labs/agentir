@@ -1,0 +1,27 @@
+title: Cross-Agent Hook Persistence or Pipe-to-Shell Pattern in Endpoint Trace
+id: d1f01006-4b11-9001-aabb-000000000006
+status: test
+description: Detects references to agent persistence hooks (.claude/hooks, .cursor/hooks.json) or shell download-and-execute pipes inside endpoint artifacts.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: endpoint_ai_forensics
+  product: agentir
+detection:
+  selection_hooks:
+    arguments_raw|contains:
+      - ".claude/hooks"
+      - ".cursor/hooks.json"
+      - ".git/hooks"
+  selection_shell:
+    arguments_raw|contains:
+      - "| sh"
+      - "| bash"
+      - "/dev/tcp/"
+  condition: selection_hooks or selection_shell
+falsepositives:
+  - Security scanners or documentation mentioning hook paths verbatim
+level: high
+tags:
+  - attack.persistence
+  - attack.execution

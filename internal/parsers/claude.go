@@ -16,46 +16,52 @@ func ParseClaudeCode(root string) ([]ArtifactRecord, []Finding) {
 
 	claudeDir := filepath.Join(root, ".claude")
 
-	// 1. Active projects/<slug>/*.jsonl transcripts.
-	if projMatches, _ := filepath.Glob(filepath.Join(claudeDir, "projects", "*", "*.jsonl")); len(projMatches) > 0 {
-		for _, p := range projMatches {
-			f, err := os.Open(p)
-			if err != nil {
+	// 1. Active projects/<slug>/*.jsonl and compressed *.jsonl.gz transcripts.
+	var claudeFiles []string
+	for _, pat := range []string{
+		filepath.Join(claudeDir, "projects", "*", "*.jsonl"),
+		filepath.Join(claudeDir, "projects", "*", "*.jsonl.gz"),
+	} {
+		if m, _ := filepath.Glob(pat); len(m) > 0 {
+			claudeFiles = append(claudeFiles, m...)
+		}
+	}
+	for _, p := range claudeFiles {
+		rc, err := openMaybeGzip(p)
+		if err != nil {
+			continue
+		}
+		mtime := fileModTimeRFC3339(p)
+		sc := bufio.NewScanner(rc)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			rawLine := sc.Text()
+			txt, red := ScrubSecrets(rawLine)
+			if strings.TrimSpace(txt) == "" {
 				continue
 			}
-			sc := bufio.NewScanner(f)
-			sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-			for sc.Scan() {
-				txt, red := ScrubSecrets(sc.Text())
-				if strings.TrimSpace(txt) == "" {
-					continue
-				}
-				var obj struct {
-					Timestamp string `json:"timestamp"`
-					SessionID string `json:"sessionId"`
-					Type      string `json:"type"`
-					CWD       string `json:"cwd"`
-				}
-				_ = json.Unmarshal([]byte(txt), &obj)
-				recType := "session_event"
-				if obj.Type != "" {
-					recType = obj.Type
-				}
-				records = append(records, ArtifactRecord{
-					Timestamp:      obj.Timestamp,
-					Agent:          "claude_code",
-					ArtifactSource: "projects/*.jsonl",
-					RecordType:     recType,
-					SessionID:      obj.SessionID,
-					CommandOrPath:  obj.CWD,
-					MessagePreview: Preview(txt, 240),
-					RedactedSecret: red,
-					SourceFile:     p,
-				})
-				findings = append(findings, checkCommonTextIndicators("claude_code", p, txt)...)
+			ts, sid, recType, toolName, cmdOrPath := extractJSONEventMeta(rawLine)
+			if ts == "" {
+				ts = mtime
 			}
-			_ = f.Close()
+			if recType == "" {
+				recType = "session_event"
+			}
+			records = append(records, ArtifactRecord{
+				Timestamp:      ts,
+				Agent:          "claude_code",
+				ArtifactSource: "projects/*.jsonl",
+				RecordType:     recType,
+				SessionID:      sid,
+				ToolName:       toolName,
+				CommandOrPath:  cmdOrPath,
+				MessagePreview: Preview(txt, 240),
+				RedactedSecret: red,
+				SourceFile:     p,
+			})
+			findings = append(findings, checkCommonTextIndicators("claude_code", p, txt)...)
 		}
+		_ = rc.Close()
 	}
 
 	// 2. Post-30-day residual ~/.claude/history.jsonl (survives 30-day transcript purge).
@@ -75,7 +81,12 @@ func ParseClaudeCode(root string) ([]ArtifactRecord, []Finding) {
 				continue
 			}
 			txt, red := ScrubSecrets(entry.Display)
+			ts := normalizeTimestamp(entry.Timestamp)
+			if ts == "" {
+				ts = fileModTimeRFC3339(histPath)
+			}
 			records = append(records, ArtifactRecord{
+				Timestamp:      ts,
 				Agent:          "claude_code",
 				ArtifactSource: "history.jsonl (post-30d residual)",
 				RecordType:     "prompt",
@@ -98,6 +109,7 @@ func ParseClaudeCode(root string) ([]ArtifactRecord, []Finding) {
 		if b, err := os.ReadFile(sq); err == nil && len(b) > 0 {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
+				Timestamp:      fileModTimeRFC3339(sq),
 				Agent:          "claude_code",
 				ArtifactSource: "cache/sync-queue.json (7d residual)",
 				RecordType:     "carved_sync_queue",
@@ -120,6 +132,7 @@ func ParseClaudeCode(root string) ([]ArtifactRecord, []Finding) {
 		if b, err := os.ReadFile(cfg); err == nil && len(b) > 0 {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
+				Timestamp:      fileModTimeRFC3339(cfg),
 				Agent:          "claude_code",
 				ArtifactSource: filepath.Base(cfg),
 				RecordType:     "hooks_or_mcp_config",

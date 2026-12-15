@@ -10,11 +10,12 @@ import (
 	"strings"
 
 	"github.com/h4-labs/agentir/internal/parsers"
+	"github.com/h4-labs/agentir/internal/reconcile"
 	"github.com/h4-labs/agentir/internal/sqlitecarve"
 	"github.com/h4-labs/agentir/internal/telemetry"
 )
 
-var version = "0.1.0-dev"
+var version = "0.2.0"
 
 func main() {
 	telemetry.ProductVersion = version
@@ -31,6 +32,8 @@ func main() {
 		os.Exit(runAuditRAG(os.Args[2:]))
 	case "verify-chain":
 		os.Exit(runVerifyChain(os.Args[2:]))
+	case "reconcile":
+		os.Exit(runReconcile(os.Args[2:]))
 	case "version", "-v", "--version":
 		fmt.Printf("agentir %s\n", version)
 	case "help", "-h", "--help":
@@ -47,6 +50,7 @@ func usage() {
 
 Usage:
   agentir collect [flags]                        Collect, carve, redact secrets, and hunt across 7 AI coding agents
+  agentir reconcile --wire <f> --endpoint <f>    Correlate agenttap wire OCSF against endpoint CaseReport
   agentir carve-sqlite --db <file> [flags]       Read-only B-Tree, freelist, unallocated, and orphan WAL SQLite carver
   agentir audit-rag --db <memory.sqlite>         Audit OpenClaw/agent local SQLite RAG memory for prompt poisoning
   agentir verify-chain --ocsf <file>             Verify record_integrity SHA-256 / HMAC chain
@@ -61,6 +65,7 @@ func runCollect(args []string) int {
 	tsOut := fs.String("timesketch", "", "Write Timesketch JSONL timeline")
 	sarifOut := fs.String("sarif", "", "Write SARIF 2.1.0 findings report")
 	hmacKey := fs.String("hmac-key", "", "Optional HMAC-SHA256 witness key for OCSF record_integrity chain")
+	jsonOut := fs.String("out", "", "Write full CaseReport JSON to path")
 	format := fs.String("format", "markdown", "Stdout summary format: markdown or json")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -105,6 +110,18 @@ func runCollect(args []string) int {
 		}
 		if err := os.WriteFile(*sarifOut, sb, 0644); err != nil {
 			fmt.Fprintf(os.Stderr, "agentir collect: write sarif: %v\n", err)
+			return 1
+		}
+	}
+
+	if *jsonOut != "" {
+		jb, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentir collect: encode report: %v\n", err)
+			return 1
+		}
+		if err := os.WriteFile(*jsonOut, append(jb, '\n'), 0600); err != nil {
+			fmt.Fprintf(os.Stderr, "agentir collect: write report: %v\n", err)
 			return 1
 		}
 	}
@@ -222,6 +239,60 @@ func runVerifyChain(args []string) int {
 	})
 	if !ok {
 		return 1
+	}
+	return 0
+}
+
+func runReconcile(args []string) int {
+	fs := flag.NewFlagSet("reconcile", flag.ContinueOnError)
+	wirePath := fs.String("wire", "", "Path to agenttap wire OCSF JSONL log")
+	endpointPath := fs.String("endpoint", "", "Path to agentir CaseReport JSON file")
+	hmacKey := fs.String("hmac-key", "", "Optional HMAC-SHA256 key for wire OCSF verification")
+	outPath := fs.String("out", "", "Optional output file for JSON discrepancy report")
+	strict := fs.Bool("strict", false, "Exit non-zero if any discrepancy or chain tamper is detected")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *wirePath == "" || *endpointPath == "" {
+		fmt.Fprintln(os.Stderr, "reconcile requires --wire <ocsf.jsonl> and --endpoint <case.json>")
+		return 2
+	}
+
+	wf, err := os.Open(*wirePath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentir reconcile: open wire: %v\n", err)
+		return 1
+	}
+	defer wf.Close()
+
+	eb, err := os.ReadFile(*endpointPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentir reconcile: read endpoint: %v\n", err)
+		return 1
+	}
+	var caseRep parsers.CaseReport
+	if err := json.Unmarshal(eb, &caseRep); err != nil {
+		fmt.Fprintf(os.Stderr, "agentir reconcile: parse endpoint CaseReport: %v\n", err)
+		return 1
+	}
+
+	rep, err := reconcile.Reconcile(wf, []byte(*hmacKey), &caseRep)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentir reconcile: %v\n", err)
+		return 1
+	}
+
+	jb, _ := json.MarshalIndent(rep, "", "  ")
+	jb = append(jb, '\n')
+	if *outPath != "" {
+		if err := os.WriteFile(*outPath, jb, 0600); err != nil {
+			fmt.Fprintf(os.Stderr, "agentir reconcile: write output: %v\n", err)
+			return 1
+		}
+	}
+	_, _ = os.Stdout.Write(jb)
+	if *strict && (!rep.WireChainValid || len(rep.Discrepancies) > 0) {
+		return 3
 	}
 	return 0
 }

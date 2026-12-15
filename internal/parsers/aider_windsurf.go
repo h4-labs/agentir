@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // ParseAiderAndWindsurf parses Aider workspace histories (including .env AIDER_* redirections)
@@ -64,6 +65,7 @@ func ParseAiderAndWindsurf(root, workspace string) ([]ArtifactRecord, []Finding,
 		if b, err := os.ReadFile(ap); err == nil && len(b) > 0 {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
+				Timestamp:      fileModTimeRFC3339(ap),
 				Agent:          "aider",
 				ArtifactSource: filepath.Base(ap),
 				RecordType:     "chat_or_input_history",
@@ -84,6 +86,7 @@ func ParseAiderAndWindsurf(root, workspace string) ([]ArtifactRecord, []Finding,
 		if b, err := os.ReadFile(wsCfg); err == nil && len(b) > 0 {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
+				Timestamp:      fileModTimeRFC3339(wsCfg),
 				Agent:          "windsurf",
 				ArtifactSource: filepath.Base(wsCfg),
 				RecordType:     "mcp_config",
@@ -104,6 +107,7 @@ func ParseAiderAndWindsurf(root, workspace string) ([]ArtifactRecord, []Finding,
 		if sa, err := SealFileSHA256("windsurf", cf); err == nil {
 			sealed = append(sealed, *sa)
 			records = append(records, ArtifactRecord{
+				Timestamp:      sa.ModTimeUTC,
 				Agent:          "windsurf",
 				ArtifactSource: "cascade/" + filepath.Base(cf),
 				RecordType:     "encrypted_sealed",
@@ -129,10 +133,11 @@ func CollectAll(opts CollectOptions) *CaseReport {
 	}
 
 	rep := &CaseReport{
-		RootPath: root,
-		Records:  []ArtifactRecord{},
-		Findings: []Finding{},
-		Sealed:   []SealedArtifact{},
+		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+		RootPath:    root,
+		Records:     []ArtifactRecord{},
+		Findings:    []Finding{},
+		Sealed:      []SealedArtifact{},
 	}
 
 	addBatch := func(recs []ArtifactRecord, finds []Finding, seals []SealedArtifact) {
@@ -163,6 +168,20 @@ func CollectAll(opts CollectOptions) *CaseReport {
 
 	rAW, fAW, sAW := ParseAiderAndWindsurf(root, ws)
 	addBatch(rAW, fAW, sAW)
+
+	seenManifest := make(map[string]bool)
+	for _, r := range rep.Records {
+		if r.SourceFile == "" || seenManifest[r.SourceFile] {
+			continue
+		}
+		seenManifest[r.SourceFile] = true
+		if sa, err := SealFileSHA256(r.Agent, r.SourceFile); err == nil {
+			if r.RecordType != "encrypted_sealed" {
+				sa.Status = "COLLECTED"
+			}
+			rep.FileManifest = append(rep.FileManifest, *sa)
+		}
+	}
 
 	rep.RecordsTotal = len(rep.Records)
 	return rep

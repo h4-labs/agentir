@@ -1,0 +1,183 @@
+package reconcile
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/h4-labs/agentir/internal/parsers"
+	"github.com/h4-labs/agentir/internal/telemetry"
+)
+
+// Discrepancy captures a cross-layer forensic divergence between agenttap wire OCSF
+// telemetry and agentir disk/WAL/freeblock endpoint artifacts.
+type Discrepancy struct {
+	RuleID             string `json:"ruleId"`
+	Severity           string `json:"severity"`
+	ToolName           string `json:"toolName,omitempty"`
+	SessionID          string `json:"sessionId,omitempty"`
+	WireEventTime      string `json:"wireEventTime,omitempty"`
+	EndpointSource     string `json:"endpointSource,omitempty"`
+	CarvedCorroborated bool   `json:"carvedCorroborated,omitempty"`
+	CarvedEvidence     string `json:"carvedEvidence,omitempty"`
+	Detail             string `json:"detail"`
+}
+
+// Report summarizes cryptographic wire-vs-endpoint correlation.
+type Report struct {
+	GeneratedAt       string        `json:"generatedAt"`
+	WireEventsTotal   int           `json:"wireEventsTotal"`
+	WireChainValid    bool          `json:"wireChainValid"`
+	WireChainFailures []string      `json:"wireChainFailures,omitempty"`
+	EndpointLiveTools int           `json:"endpointLiveTools"`
+	EndpointCarved    int           `json:"endpointCarvedRecords"`
+	MatchedTools      []string      `json:"matchedTools,omitempty"`
+	Discrepancies     []Discrepancy `json:"discrepancies"`
+}
+
+// Reconcile cross-checks an agenttap wire OCSF JSONL stream against an agentir CaseReport.
+func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseReport) (Report, error) {
+	rep := Report{
+		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
+		Discrepancies: []Discrepancy{},
+	}
+	if endpoint == nil {
+		return rep, fmt.Errorf("reconcile: nil endpoint CaseReport")
+	}
+
+	wireBytes, err := io.ReadAll(wireStream)
+	if err != nil {
+		return rep, err
+	}
+
+	total, valid, failures := telemetry.VerifyOCSFChain(bytes.NewReader(wireBytes), hmacKey)
+	rep.WireEventsTotal = total
+	rep.WireChainValid = valid
+	rep.WireChainFailures = failures
+	if !valid {
+		rep.Discrepancies = append(rep.Discrepancies, Discrepancy{
+			RuleID:   "RECON-CHAIN-TAMPER",
+			Severity: "CRITICAL",
+			Detail:   fmt.Sprintf("wire OCSF integrity verification failed: %s", strings.Join(failures, "; ")),
+		})
+	}
+
+	type wireCall struct {
+		ToolName  string
+		SessionID string
+		TimeISO   string
+		Blocked   bool
+	}
+	var wireCalls []wireCall
+	wireByTool := make(map[string]wireCall)
+
+	br := bufio.NewReaderSize(bytes.NewReader(wireBytes), 1024*1024)
+	for {
+		line, rerr := br.ReadBytes('\n')
+		if len(line) > 0 {
+			trimmed := strings.TrimSpace(string(line))
+			if trimmed != "" {
+				var ev telemetry.OCSFEvent
+				if json.Unmarshal([]byte(trimmed), &ev) == nil {
+					tn := strings.TrimSpace(ev.MCP.ToolName)
+					if tn == "" && ev.AICapability != nil {
+						tn = strings.TrimSpace(ev.AICapability.Name)
+					}
+					if tn != "" && (strings.Contains(ev.MCP.Method, "tools/call") || ev.MCP.EventType == "mcp.tool_call" || ev.AICapability != nil) {
+						wc := wireCall{
+							ToolName:  tn,
+							SessionID: ev.MCP.SessionID,
+							TimeISO:   ev.TimeISO,
+							Blocked:   ev.MCP.Blocked,
+						}
+						wireCalls = append(wireCalls, wc)
+						key := strings.ToLower(tn)
+						if _, exists := wireByTool[key]; !exists {
+							wireByTool[key] = wc
+						}
+					}
+				}
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+
+	liveByTool := make(map[string]parsers.ArtifactRecord)
+	var carvedRecords []parsers.ArtifactRecord
+	for _, r := range endpoint.Records {
+		if r.RecoveredDel {
+			rep.EndpointCarved++
+			carvedRecords = append(carvedRecords, r)
+			continue
+		}
+		if r.ToolName != "" {
+			rep.EndpointLiveTools++
+			key := strings.ToLower(strings.TrimSpace(r.ToolName))
+			if _, exists := liveByTool[key]; !exists {
+				liveByTool[key] = r
+			}
+		}
+	}
+
+	matchedSet := make(map[string]bool)
+	for key, lr := range liveByTool {
+		if _, seenOnWire := wireByTool[key]; seenOnWire {
+			matchedSet[lr.ToolName] = true
+			continue
+		}
+		rep.Discrepancies = append(rep.Discrepancies, Discrepancy{
+			RuleID:         "RECON-SHADOW-001",
+			Severity:       "HIGH",
+			ToolName:       lr.ToolName,
+			SessionID:      lr.SessionID,
+			EndpointSource: lr.SourceFile,
+			Detail:         fmt.Sprintf("live endpoint tool call %q in %s has no matching event in agenttap wire OCSF log (possible proxy bypass or unwrapped server)", lr.ToolName, lr.Agent),
+		})
+	}
+
+	for _, wc := range wireCalls {
+		if wc.Blocked {
+			continue
+		}
+		key := strings.ToLower(wc.ToolName)
+		if _, onDisk := liveByTool[key]; onDisk {
+			matchedSet[wc.ToolName] = true
+			continue
+		}
+		var ghost *parsers.ArtifactRecord
+		for i := range carvedRecords {
+			cr := &carvedRecords[i]
+			if strings.EqualFold(strings.TrimSpace(cr.ToolName), wc.ToolName) ||
+				strings.Contains(strings.ToLower(cr.MessagePreview), key) {
+				ghost = cr
+				break
+			}
+		}
+		d := Discrepancy{
+			RuleID:        "RECON-WIPE-001",
+			Severity:      "CRITICAL",
+			ToolName:      wc.ToolName,
+			SessionID:     wc.SessionID,
+			WireEventTime: wc.TimeISO,
+			Detail:        fmt.Sprintf("wire OCSF tools/call %q at %s is missing from live endpoint transcripts (possible log wiping)", wc.ToolName, wc.TimeISO),
+		}
+		if ghost != nil {
+			d.CarvedCorroborated = true
+			d.EndpointSource = ghost.SourceFile
+			d.CarvedEvidence = fmt.Sprintf("%s: %s", ghost.ArtifactSource, ghost.MessagePreview)
+			d.Detail = fmt.Sprintf("wire OCSF tools/call %q missing from live disk transcripts AND corroborated by deleted carved record in %s", wc.ToolName, ghost.ArtifactSource)
+		}
+		rep.Discrepancies = append(rep.Discrepancies, d)
+	}
+
+	for t := range matchedSet {
+		rep.MatchedTools = append(rep.MatchedTools, t)
+	}
+	return rep, nil
+}

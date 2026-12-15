@@ -52,6 +52,7 @@ func ParseCursor(root string) ([]ArtifactRecord, []Finding) {
 		if err != nil && len(rows) == 0 {
 			continue
 		}
+		dbMtime := fileModTimeRFC3339(dbPath)
 		for _, r := range rows {
 			if len(r.Values) == 0 {
 				continue
@@ -65,6 +66,7 @@ func ParseCursor(root string) ([]ArtifactRecord, []Finding) {
 			// Mandatory redaction of Cursor auth tokens before exporting any forensic artifact.
 			if strings.HasPrefix(key, "cursorAuth/") {
 				records = append(records, ArtifactRecord{
+					Timestamp:      dbMtime,
 					Agent:          "cursor",
 					ArtifactSource: filepath.Base(dbPath),
 					RecordType:     "auth_token_marker",
@@ -92,12 +94,19 @@ func ParseCursor(root string) ([]ArtifactRecord, []Finding) {
 				continue
 			}
 
+			ts, sid, _, toolName, _ := extractJSONEventMeta(val)
+			if ts == "" {
+				ts = dbMtime
+			}
 			scrubbed, didRed := ScrubSecrets(val)
 			combined := key + ": " + scrubbed
 			records = append(records, ArtifactRecord{
+				Timestamp:      ts,
 				Agent:          "cursor",
 				ArtifactSource: filepath.Base(dbPath) + " (" + r.Source + ")",
 				RecordType:     mapCursorRecType(r.Deleted),
+				SessionID:      sid,
+				ToolName:       toolName,
 				CommandOrPath:  key,
 				MessagePreview: Preview(combined, 240),
 				RecoveredDel:   r.Deleted,
@@ -116,6 +125,7 @@ func ParseCursor(root string) ([]ArtifactRecord, []Finding) {
 		if b, err := os.ReadFile(cfg); err == nil {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
+				Timestamp:      fileModTimeRFC3339(cfg),
 				Agent:          "cursor",
 				ArtifactSource: filepath.Base(cfg),
 				RecordType:     "mcp_or_hook_config",

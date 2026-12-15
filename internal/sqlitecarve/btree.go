@@ -3,6 +3,7 @@ package sqlitecarve
 import (
 	"encoding/binary"
 	"io"
+	"unicode"
 )
 
 // RowRecord represents a live or carved SQLite table row extracted read-only without CGO.
@@ -16,8 +17,14 @@ type RowRecord struct {
 }
 
 // CarvePageRecords scans an arbitrary binary SQLite page (freed, unallocated cell gap,
-// or leaf slack) for plausible deleted SQLite records carrying printable UTF-8 text/JSON.
+// or leaf slack) for plausible deleted UTF-8 SQLite records carrying printable text/JSON.
 func CarvePageRecords(page []byte, pageNo uint32, source string, startOff int) []RowRecord {
+	return CarvePageRecordsWithEncoding(page, pageNo, source, startOff, 1)
+}
+
+// CarvePageRecordsWithEncoding scans an arbitrary binary SQLite page honoring text encoding
+// (1=UTF-8, 2=UTF-16LE, 3=UTF-16BE) and supports partial/overflow prefix record carving.
+func CarvePageRecordsWithEncoding(page []byte, pageNo uint32, source string, startOff int, encoding uint32) []RowRecord {
 	var out []RowRecord
 	seenText := make(map[string]bool)
 
@@ -26,7 +33,6 @@ func CarvePageRecords(page []byte, pageNo uint32, source string, startOff int) [
 		if !ok || hdrLen < 2 || hdrLen > 64 || i+int(hdrLen) > len(page) {
 			continue
 		}
-		// Require at least 2 plausible columns where at least 1 is useful printable text.
 		cur := off
 		var serialTypes []int64
 		valid := true
@@ -50,14 +56,22 @@ func CarvePageRecords(page []byte, pageNo uint32, source string, startOff int) [
 				break
 			}
 		}
-		if !valid || int64(cur-i) != hdrLen || len(serialTypes) < 2 || dataBytes < 6 || i+int(hdrLen)+dataBytes > len(page) {
+		if !valid || int64(cur-i) != hdrLen || len(serialTypes) < 2 || dataBytes < 6 {
 			continue
 		}
-		vals, recOK := DecodeRecord(page[i : i+int(hdrLen)+dataBytes])
+		end := i + int(hdrLen) + dataBytes
+		var vals []Value
+		var recOK bool
+		if end <= len(page) {
+			vals, recOK = DecodeRecordWithEncoding(page[i:end], encoding)
+		} else {
+			// Overflow / truncated deleted record: recover prefix columns within page boundary.
+			vals, recOK = DecodeRecordPartialWithEncoding(page[i:], encoding)
+			end = len(page)
+		}
 		if !recOK {
 			continue
 		}
-		// Verify at least one reasonably sized useful UTF-8 string exists.
 		bestStr := ""
 		for _, v := range vals {
 			s := v.String()
@@ -78,9 +92,58 @@ func CarvePageRecords(page []byte, pageNo uint32, source string, startOff int) [
 			Source:  source,
 			Values:  vals,
 		})
-		i += int(hdrLen) + dataBytes - 1
+		i = end - 1
 	}
 	return out
+}
+
+func carveFreeblockTextFallback(body []byte, pageNo uint32, source string, encoding uint32) []RowRecord {
+	var text string
+	if encoding == 2 || encoding == 3 {
+		decoded := decodeSQLiteText(body, encoding)
+		if isForensicUsefulText(decoded) {
+			text = decoded
+		}
+	}
+	if text == "" {
+		var cur []rune
+		var best string
+		for _, b := range body {
+			r := rune(b)
+			if b >= 0x20 && b <= 0x7e || b == '\t' || b == '\n' {
+				cur = append(cur, r)
+			} else {
+				if len(cur) > len([]rune(best)) {
+					best = string(cur)
+				}
+				cur = cur[:0]
+			}
+		}
+		if len(cur) > len([]rune(best)) {
+			best = string(cur)
+		}
+		if len([]rune(best)) >= 8 && isForensicUsefulText(best) {
+			// Require mostly printable ASCII without control junk.
+			alnum := 0
+			for _, r := range best {
+				if unicode.IsLetter(r) || unicode.IsDigit(r) {
+					alnum++
+				}
+			}
+			if alnum >= 5 {
+				text = best
+			}
+		}
+	}
+	if text == "" {
+		return nil
+	}
+	return []RowRecord{{
+		Page:    pageNo,
+		Deleted: true,
+		Source:  source,
+		Values:  []Value{{Kind: "text", Text: text}},
+	}}
 }
 
 func readPage(r io.ReaderAt, fileSize int64, pageNo uint32, pageSize int, walPages map[uint32][]byte) ([]byte, string, bool) {
@@ -237,7 +300,7 @@ func readTableBTree(
 			if !ok {
 				continue
 			}
-			vals, recOK := DecodeRecord(payload)
+			vals, recOK := DecodeRecordWithEncoding(payload, hdr.TextEncoding)
 			if !recOK {
 				continue
 			}
@@ -252,7 +315,29 @@ func readTableBTree(
 		}
 		if carveUnallocated && cellContentStart > ptrEnd && cellContentStart <= len(page) {
 			// Scan unallocated/deleted gap between pointer array and active cell heap.
-			out = append(out, CarvePageRecords(page[:cellContentStart], rootPage, "unallocated", ptrEnd)...)
+			out = append(out, CarvePageRecordsWithEncoding(page[:cellContentStart], rootPage, "unallocated", ptrEnd, hdr.TextEncoding)...)
+		}
+		if carveUnallocated && bhdrOff+3 <= len(page) {
+			// Walk SQLite intra-page freeblock chain for in-place deleted rows without VACUUM.
+			fbOff := int(binary.BigEndian.Uint16(page[bhdrOff+1 : bhdrOff+3]))
+			visitedFB := make(map[int]bool)
+			for fbOff >= bhdrOff+8 && fbOff+4 <= len(page) && !visitedFB[fbOff] && len(visitedFB) < 2048 {
+				visitedFB[fbOff] = true
+				nextFB := int(binary.BigEndian.Uint16(page[fbOff : fbOff+2]))
+				fbSize := int(binary.BigEndian.Uint16(page[fbOff+2 : fbOff+4]))
+				if fbSize >= 6 {
+					fbEnd := fbOff + fbSize
+					if fbEnd > len(page) {
+						fbEnd = len(page)
+					}
+					fbRecs := CarvePageRecordsWithEncoding(page[:fbEnd], rootPage, "freeblock", fbOff+4, hdr.TextEncoding)
+					if len(fbRecs) == 0 {
+						fbRecs = carveFreeblockTextFallback(page[fbOff+4:fbEnd], rootPage, "freeblock", hdr.TextEncoding)
+					}
+					out = append(out, fbRecs...)
+				}
+				fbOff = nextFB
+			}
 		}
 	}
 	return out

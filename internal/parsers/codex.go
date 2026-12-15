@@ -49,28 +49,43 @@ func ParseCodex(root string) ([]ArtifactRecord, []Finding) {
 			if err != nil && len(rows) == 0 {
 				continue
 			}
+			dbMtime := fileModTimeRFC3339(dbPath)
 			for _, r := range rows {
 				var cols []string
 				sid := ""
+				var ts, toolName string
 				for idx, v := range r.Values {
 					s := v.String()
 					if s != "" {
 						cols = append(cols, s)
-						if idx == 0 && len(s) >= 8 && len(s) <= 64 && !strings.ContainsAny(s, " \t\n") {
+						if idx == 0 && r.Table == "threads" && len(s) >= 8 && len(s) <= 64 && !strings.ContainsAny(s, " \t\n") {
 							sid = s
 							knownThreadIDs[sid] = dbPath
 						}
+						if t, _, _, tn, _ := extractJSONEventMeta(s); t != "" || tn != "" {
+							if t != "" {
+								ts = t
+							}
+							if tn != "" {
+								toolName = tn
+							}
+						}
 					}
+				}
+				if ts == "" {
+					ts = dbMtime
 				}
 				joined, red := ScrubSecrets(strings.Join(cols, " | "))
 				if joined == "" {
 					continue
 				}
 				records = append(records, ArtifactRecord{
+					Timestamp:      ts,
 					Agent:          "codex",
 					ArtifactSource: filepath.Base(dbPath) + " (" + r.Source + ")",
 					RecordType:     "sqlite_thread_or_carved",
 					SessionID:      sid,
+					ToolName:       toolName,
 					MessagePreview: Preview(joined, 240),
 					RecoveredDel:   r.Deleted || r.Source == "orphan_wal",
 					RedactedSecret: red,
@@ -90,28 +105,41 @@ func ParseCodex(root string) ([]ArtifactRecord, []Finding) {
 			if werr != nil || info.IsDir() {
 				return nil
 			}
-			name := info.Name()
-			if !strings.HasSuffix(strings.ToLower(name), ".jsonl") {
+			lowName := strings.ToLower(info.Name())
+			if !strings.HasSuffix(lowName, ".jsonl") && !strings.HasSuffix(lowName, ".jsonl.gz") {
 				return nil
 			}
 			existingRollouts[strings.ToLower(p)] = true
-			existingRollouts[strings.ToLower(name)] = true
-			f, err := os.Open(p)
+			existingRollouts[lowName] = true
+			rc, err := openMaybeGzip(p)
 			if err != nil {
 				return nil
 			}
-			defer f.Close()
-			sc := bufio.NewScanner(f)
+			defer rc.Close()
+			mtime := fileModTimeRFC3339(p)
+			sc := bufio.NewScanner(rc)
 			sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 			for sc.Scan() {
-				txt, red := ScrubSecrets(sc.Text())
+				rawLine := sc.Text()
+				txt, red := ScrubSecrets(rawLine)
 				if strings.TrimSpace(txt) == "" {
 					continue
 				}
+				ts, sid, recType, toolName, cmdOrPath := extractJSONEventMeta(rawLine)
+				if ts == "" {
+					ts = mtime
+				}
+				if recType == "" {
+					recType = "session_event"
+				}
 				records = append(records, ArtifactRecord{
+					Timestamp:      ts,
 					Agent:          "codex",
 					ArtifactSource: "rollout_jsonl",
-					RecordType:     "session_event",
+					RecordType:     recType,
+					SessionID:      sid,
+					ToolName:       toolName,
+					CommandOrPath:  cmdOrPath,
 					MessagePreview: Preview(txt, 240),
 					RedactedSecret: red,
 					SourceFile:     p,
@@ -146,7 +174,12 @@ func ParseCodex(root string) ([]ArtifactRecord, []Finding) {
 				knownThreadIDs[entry.SessionID] = hPath
 			}
 			txt, red := ScrubSecrets(entry.Text)
+			ts := normalizeTimestamp(entry.TS)
+			if ts == "" {
+				ts = fileModTimeRFC3339(hPath)
+			}
 			records = append(records, ArtifactRecord{
+				Timestamp:      ts,
 				Agent:          "codex",
 				ArtifactSource: "history.jsonl",
 				RecordType:     "prompt",

@@ -1,0 +1,19 @@
+title: Invisible or Bidi Control Unicode Smuggling in Agent Artifact
+id: d1f01005-4b11-9001-aabb-000000000005
+status: test
+description: Detects hidden zero-width, bidi override, or Unicode tag characters hidden in local agent configs, prompts, or RAG memory chunks.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: endpoint_ai_forensics
+  product: agentir
+detection:
+  selection:
+    violation_rules|contains: AGENTIR-UNICODE-001
+  condition: selection
+falsepositives:
+  - None expected in clean configuration or prose logs
+level: critical
+tags:
+  - attack.execution
+  - atlas.t0051

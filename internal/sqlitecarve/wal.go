@@ -114,61 +114,88 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 			}
 			// Carve SQLite freelist for deleted pages/records.
 			rows = append(rows, CarveFreelist(f, st.Size(), hdr, walPages)...)
+			// Walk all historical WAL frames to surface deleted/overwritten commits absent from latest state.
+			if walSnap != nil && len(walSnap.AllFrames) > 0 {
+				liveText := make(map[string]bool)
+				for _, r := range rows {
+					if k := firstUsefulText(r.Values); k != "" {
+						liveText[k] = true
+					}
+				}
+				rows = append(rows, carveHistoricalWALFrames(walSnap, hdr.TextEncoding, liveText)...)
+			}
 			return rows, walSnap, nil
 		}
 	}
 
 	// Main DB is 0-byte/truncated/corrupt -> carve directly from orphan -wal frames!
 	if walSnap != nil && len(walSnap.AllFrames) > 0 {
-		synthHdr := DBHeader{
-			PageSize:   walSnap.PageSize,
-			UsableSize: walSnap.PageSize,
-		}
-		seenWALText := make(map[string]bool)
-		for _, wf := range walSnap.AllFrames {
-			if wf.PageNo == 1 {
-				continue // skip page 1 header unless leaf 0x0D
-			}
-			if len(wf.Data) >= 12 && wf.Data[0] == 0x0D {
-				cellCount := int(binary.BigEndian.Uint16(wf.Data[3:5]))
-				if cellCount > 0 && 8+cellCount*2 <= len(wf.Data) {
-					for i := 0; i < cellCount; i++ {
-						cOff := int(binary.BigEndian.Uint16(wf.Data[8+i*2 : 10+i*2]))
-						rowid, payload, ok := assembleLeafPayload(nil, 0, synthHdr, wf.Data, cOff, walPages)
-						if !ok {
-							continue
-						}
-						vals, recOK := DecodeRecord(payload)
-						if !recOK {
-							continue
-						}
-						k := firstUsefulText(vals)
-						if k != "" {
-							if seenWALText[k] {
-								continue
-							}
-							seenWALText[k] = true
-						}
-						rows = append(rows, RowRecord{
-							Page:    wf.PageNo,
-							RowID:   rowid,
-							Deleted: false,
-							Source:  "orphan_wal",
-							Values:  vals,
-						})
-					}
-				}
-			}
-			for _, rec := range CarvePageRecords(wf.Data, wf.PageNo, "orphan_wal", 0) {
-				k := firstUsefulText(rec.Values)
-				if k != "" && !seenWALText[k] {
-					seenWALText[k] = true
-					rows = append(rows, rec)
-				}
-			}
-		}
+		rows = append(rows, carveHistoricalWALFrames(walSnap, 1, nil)...)
 		return rows, walSnap, nil
 	}
 
 	return rows, walSnap, ErrEmptyDB
+}
+
+func carveHistoricalWALFrames(walSnap *WALSnapshot, encoding uint32, skipTexts map[string]bool) []RowRecord {
+	var out []RowRecord
+	synthHdr := DBHeader{
+		PageSize:     walSnap.PageSize,
+		UsableSize:   walSnap.PageSize,
+		TextEncoding: encoding,
+	}
+	seenWALText := make(map[string]bool)
+	for k := range skipTexts {
+		seenWALText[k] = true
+	}
+	srcName := "orphan_wal"
+	if skipTexts != nil {
+		srcName = "wal_history"
+	}
+
+	for _, wf := range walSnap.AllFrames {
+		bhdrOff := 0
+		if wf.PageNo == 1 {
+			bhdrOff = 100
+		}
+		if len(wf.Data) >= bhdrOff+12 && wf.Data[bhdrOff] == 0x0D {
+			cellCount := int(binary.BigEndian.Uint16(wf.Data[bhdrOff+3 : bhdrOff+5]))
+			ptrOff := bhdrOff + 8
+			if cellCount > 0 && ptrOff+cellCount*2 <= len(wf.Data) {
+				for i := 0; i < cellCount; i++ {
+					cOff := int(binary.BigEndian.Uint16(wf.Data[ptrOff+i*2 : ptrOff+i*2+2]))
+					rowid, payload, ok := assembleLeafPayload(nil, 0, synthHdr, wf.Data, cOff, walSnap.Pages)
+					if !ok {
+						continue
+					}
+					vals, recOK := DecodeRecordWithEncoding(payload, encoding)
+					if !recOK {
+						continue
+					}
+					k := firstUsefulText(vals)
+					if k != "" {
+						if seenWALText[k] {
+							continue
+						}
+						seenWALText[k] = true
+					}
+					out = append(out, RowRecord{
+						Page:    wf.PageNo,
+						RowID:   rowid,
+						Deleted: true,
+						Source:  srcName,
+						Values:  vals,
+					})
+				}
+			}
+		}
+		for _, rec := range CarvePageRecordsWithEncoding(wf.Data, wf.PageNo, srcName, bhdrOff, encoding) {
+			k := firstUsefulText(rec.Values)
+			if k != "" && !seenWALText[k] {
+				seenWALText[k] = true
+				out = append(out, rec)
+			}
+		}
+	}
+	return out
 }

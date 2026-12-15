@@ -20,6 +20,7 @@ func ParseGeminiAndAntigravity(root string) ([]ArtifactRecord, []Finding) {
 	// --- 1. Gemini CLI chats & legacy sessions ---
 	chatGlobs := []string{
 		filepath.Join(geminiDir, "tmp", "*", "chats", "*.jsonl"),
+		filepath.Join(geminiDir, "tmp", "*", "chats", "*.jsonl.gz"),
 		filepath.Join(geminiDir, "tmp", "*", "chats", "session-*.json"),
 		filepath.Join(geminiDir, "tmp", "*", "session-*.json"),
 		filepath.Join(geminiDir, "tmp", "*", "checkpoint-*.json"),
@@ -33,32 +34,53 @@ func ParseGeminiAndAntigravity(root string) ([]ArtifactRecord, []Finding) {
 				continue
 			}
 			seenGemini[p] = true
-			if strings.HasSuffix(p, ".jsonl") {
-				f, err := os.Open(p)
+			mtime := fileModTimeRFC3339(p)
+			if strings.HasSuffix(p, ".jsonl") || strings.HasSuffix(p, ".jsonl.gz") {
+				rc, err := openMaybeGzip(p)
 				if err != nil {
 					continue
 				}
-				sc := bufio.NewScanner(f)
+				sc := bufio.NewScanner(rc)
 				sc.Buffer(make([]byte, 64*1024), 2*1024*1024)
 				for sc.Scan() {
-					txt, red := ScrubSecrets(sc.Text())
+					rawLine := sc.Text()
+					txt, red := ScrubSecrets(rawLine)
+					ts, sid, recType, toolName, cmdOrPath := extractJSONEventMeta(rawLine)
+					if ts == "" {
+						ts = mtime
+					}
+					if recType == "" {
+						recType = "session_event"
+					}
 					records = append(records, ArtifactRecord{
+						Timestamp:      ts,
 						Agent:          "gemini_cli",
 						ArtifactSource: filepath.Base(p),
-						RecordType:     "session_event",
+						RecordType:     recType,
+						SessionID:      sid,
+						ToolName:       toolName,
+						CommandOrPath:  cmdOrPath,
 						MessagePreview: Preview(txt, 240),
 						RedactedSecret: red,
 						SourceFile:     p,
 					})
 					findings = append(findings, checkCommonTextIndicators("gemini_cli", p, txt)...)
 				}
-				_ = f.Close()
+				_ = rc.Close()
 			} else if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
-				txt, red := ScrubSecrets(string(b))
+				rawStr := string(b)
+				txt, red := ScrubSecrets(rawStr)
+				ts, sid, _, toolName, _ := extractJSONEventMeta(rawStr)
+				if ts == "" {
+					ts = mtime
+				}
 				records = append(records, ArtifactRecord{
+					Timestamp:      ts,
 					Agent:          "gemini_cli",
 					ArtifactSource: filepath.Base(p) + " (legacy)",
 					RecordType:     "session_event",
+					SessionID:      sid,
+					ToolName:       toolName,
 					MessagePreview: Preview(txt, 240),
 					RedactedSecret: red,
 					SourceFile:     p,
@@ -74,6 +96,7 @@ func ParseGeminiAndAntigravity(root string) ([]ArtifactRecord, []Finding) {
 			if b, err := os.ReadFile(pf); err == nil {
 				txt, red := ScrubSecrets(string(b))
 				records = append(records, ArtifactRecord{
+					Timestamp:      fileModTimeRFC3339(pf),
 					Agent:          "gemini_cli",
 					ArtifactSource: "auto_memory_patch",
 					RecordType:     "memory_patch",
@@ -97,6 +120,7 @@ func ParseGeminiAndAntigravity(root string) ([]ArtifactRecord, []Finding) {
 			var checkJSON map[string]any
 			_ = json.Unmarshal(b, &checkJSON)
 			records = append(records, ArtifactRecord{
+				Timestamp:      fileModTimeRFC3339(agCfg),
 				Agent:          "antigravity",
 				ArtifactSource: filepath.Base(agCfg),
 				RecordType:     "mcp_config",
@@ -113,6 +137,7 @@ func ParseGeminiAndAntigravity(root string) ([]ArtifactRecord, []Finding) {
 	if b, err := os.ReadFile(filepath.Join(geminiDir, "settings.json")); err == nil && len(b) > 0 {
 		txt, red := ScrubSecrets(string(b))
 		records = append(records, ArtifactRecord{
+			Timestamp:      fileModTimeRFC3339(filepath.Join(geminiDir, "settings.json")),
 			Agent:          "gemini_cli",
 			ArtifactSource: "settings.json",
 			RecordType:     "mcp_or_agent_config",

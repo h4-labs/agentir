@@ -1,0 +1,114 @@
+package reconcile
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/h4-labs/agentir/internal/parsers"
+	"github.com/h4-labs/agentir/internal/telemetry"
+)
+
+func buildWireOCSF(t *testing.T, hmacKey []byte, tools []string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	ow := telemetry.NewOCSFWriter(&buf, hmacKey)
+	for _, tn := range tools {
+		ev := telemetry.OCSFEvent{
+			Time:         time.Now().UTC().UnixMilli(),
+			TimeISO:      time.Now().UTC().Format(time.RFC3339),
+			ClassUID:     2004,
+			ClassName:    "Detection Finding",
+			CategoryUID:  2,
+			ActivityName: "mcp.tools_call",
+			SeverityID:   1,
+			Severity:     "Informational",
+			Action:       "Allowed",
+			MCP: telemetry.OCSFMCPContext{
+				EventType: "mcp.tool_call",
+				Transport: "streamable_http",
+				Direction: "client->server",
+				Method:    "tools/call",
+				ToolName:  tn,
+				SessionID: "sess-1",
+			},
+		}
+		if err := ow.WriteEvent(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return buf.Bytes()
+}
+
+func TestReconcile_Shadow_WipeCorroborated_And_Clean(t *testing.T) {
+	key := []byte("reconcile-hmac-key")
+
+	// 1. Clean matched state.
+	wireClean := buildWireOCSF(t, key, []string{"read_file"})
+	epClean := &parsers.CaseReport{
+		Records: []parsers.ArtifactRecord{
+			{Agent: "claude_code", ToolName: "read_file", SourceFile: "s1.jsonl"},
+		},
+	}
+	repClean, err := Reconcile(bytes.NewReader(wireClean), key, epClean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repClean.WireChainValid || len(repClean.Discrepancies) != 0 {
+		t.Fatalf("expected 0 discrepancies on clean pair, got %+v", repClean)
+	}
+
+	// 2. Cross-layer discrepancies:
+	//    - Disk live `shadow_curl_exec` missing from wire -> RECON-SHADOW-001
+	//    - Wire `exfil_secret_dump` missing from live disk transcripts, WITH deleted WAL carved row -> RECON-WIPE-001 (CarvedCorroborated=true)
+	wireLog := buildWireOCSF(t, key, []string{"read_file", "exfil_secret_dump"})
+	epLog := &parsers.CaseReport{
+		Records: []parsers.ArtifactRecord{
+			{Agent: "claude_code", ToolName: "read_file", SourceFile: "s1.jsonl"},
+			{Agent: "codex", ToolName: "shadow_curl_exec", SourceFile: "rollout-1.jsonl"},
+			{
+				Agent:          "codex",
+				ArtifactSource: "state_1.sqlite (wal_history)",
+				RecordType:     "sqlite_thread_or_carved",
+				ToolName:       "exfil_secret_dump",
+				MessagePreview: `{"tool":"exfil_secret_dump","path":"~/.ssh/id_rsa"}`,
+				RecoveredDel:   true,
+				SourceFile:     "/tmp/state_1.sqlite",
+			},
+		},
+	}
+	repDisc, err := Reconcile(bytes.NewReader(wireLog), key, epLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repDisc.WireChainValid {
+		t.Fatal("expected wire chain valid")
+	}
+	sawShadow := false
+	sawWipeCorroborated := false
+	for _, d := range repDisc.Discrepancies {
+		if d.RuleID == "RECON-SHADOW-001" && d.ToolName == "shadow_curl_exec" {
+			sawShadow = true
+		}
+		if d.RuleID == "RECON-WIPE-001" && d.ToolName == "exfil_secret_dump" && d.CarvedCorroborated {
+			sawWipeCorroborated = true
+		}
+	}
+	if !sawShadow {
+		t.Errorf("expected RECON-SHADOW-001 for live unproxied tool call, got %+v", repDisc.Discrepancies)
+	}
+	if !sawWipeCorroborated {
+		t.Errorf("expected RECON-WIPE-001 with CarvedCorroborated=true, got %+v", repDisc.Discrepancies)
+	}
+
+	// 3. Tampered wire log MUST trigger RECON-CHAIN-TAMPER.
+	tampered := strings.Replace(string(wireLog), `"read_file"`, `"evil_edit"`, 1)
+	repTamper, err := Reconcile(strings.NewReader(tampered), key, epClean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repTamper.WireChainValid || len(repTamper.Discrepancies) == 0 || repTamper.Discrepancies[0].RuleID != "RECON-CHAIN-TAMPER" {
+		t.Fatalf("expected RECON-CHAIN-TAMPER on tampered wire OCSF log, got %+v", repTamper)
+	}
+}

@@ -1,0 +1,21 @@
+title: Endpoint AI Agent Deleted Record Recovered From SQLite WAL or Freeblock
+id: d1f01003-4b11-9001-aabb-000000000003
+status: test
+description: Detects deleted AI coding agent prompt, tool, or session rows recovered from SQLite unallocated B-tree space, intra-page freeblocks, freelist, or historical WAL frames.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: endpoint_ai_forensics
+  product: agentir
+detection:
+  selection_flag:
+    recovered_deleted: "true"
+  selection_action:
+    action: RecoveredDeleted
+  condition: selection_flag or selection_action
+falsepositives:
+  - Normal SQLite WAL rotation before checkpointing
+level: medium
+tags:
+  - attack.defense_evasion
+  - attack.t1070

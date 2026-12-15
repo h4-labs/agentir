@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -83,8 +84,22 @@ func serialTypeSize(st int64) (int, bool) {
 	}
 }
 
-// DecodeRecord parses an in-memory SQLite record payload into typed columns with strict bounds checks.
+// DecodeRecord parses an in-memory UTF-8 SQLite record payload into typed columns with strict bounds checks.
 func DecodeRecord(payload []byte) ([]Value, bool) {
+	return DecodeRecordWithEncoding(payload, 1)
+}
+
+// DecodeRecordWithEncoding parses an in-memory SQLite record payload honoring the DB header text encoding (1=UTF-8, 2=UTF-16LE, 3=UTF-16BE).
+func DecodeRecordWithEncoding(payload []byte, encoding uint32) ([]Value, bool) {
+	return decodeRecordInternal(payload, encoding, false)
+}
+
+// DecodeRecordPartialWithEncoding attempts to recover prefix columns from truncated/overflowed deleted records.
+func DecodeRecordPartialWithEncoding(payload []byte, encoding uint32) ([]Value, bool) {
+	return decodeRecordInternal(payload, encoding, true)
+}
+
+func decodeRecordInternal(payload []byte, encoding uint32, allowPartial bool) ([]Value, bool) {
 	if len(payload) < 2 {
 		return nil, false
 	}
@@ -112,8 +127,22 @@ func DecodeRecord(payload []byte) ([]Value, bool) {
 	vals := make([]Value, 0, len(serialTypes))
 	for _, st := range serialTypes {
 		sz, ok := serialTypeSize(st)
-		if !ok || dataOff+sz > len(payload) {
+		if !ok {
 			return nil, false
+		}
+		if dataOff+sz > len(payload) {
+			if !allowPartial {
+				return nil, false
+			}
+			avail := len(payload) - dataOff
+			if avail >= 4 && st >= 13 && st%2 == 1 {
+				vals = append(vals, Value{Kind: "text", Text: decodeSQLiteText(payload[dataOff:], encoding)})
+			} else if avail > 0 && st >= 12 && st%2 == 0 {
+				cp := make([]byte, avail)
+				copy(cp, payload[dataOff:])
+				vals = append(vals, Value{Kind: "blob", Blob: cp})
+			}
+			break
 		}
 		chunk := payload[dataOff : dataOff+sz]
 		dataOff += sz
@@ -135,10 +164,37 @@ func DecodeRecord(payload []byte) ([]Value, bool) {
 			copy(cp, chunk)
 			vals = append(vals, Value{Kind: "blob", Blob: cp})
 		case st >= 13 && st%2 == 1:
-			vals = append(vals, Value{Kind: "text", Text: string(chunk)})
+			vals = append(vals, Value{Kind: "text", Text: decodeSQLiteText(chunk, encoding)})
 		}
 	}
-	return vals, true
+	return vals, len(vals) > 0
+}
+
+func decodeSQLiteText(b []byte, encoding uint32) string {
+	switch encoding {
+	case 2: // UTF-16LE
+		n := len(b) / 2
+		if n == 0 {
+			return ""
+		}
+		u16 := make([]uint16, n)
+		for i := 0; i < n; i++ {
+			u16[i] = binary.LittleEndian.Uint16(b[i*2 : i*2+2])
+		}
+		return string(utf16.Decode(u16))
+	case 3: // UTF-16BE
+		n := len(b) / 2
+		if n == 0 {
+			return ""
+		}
+		u16 := make([]uint16, n)
+		for i := 0; i < n; i++ {
+			u16[i] = binary.BigEndian.Uint16(b[i*2 : i*2+2])
+		}
+		return string(utf16.Decode(u16))
+	default:
+		return string(b)
+	}
 }
 
 func decodeSignedBigEndian(b []byte) int64 {

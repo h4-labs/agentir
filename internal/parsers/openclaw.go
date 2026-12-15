@@ -23,6 +23,7 @@ func AuditRAGDatabase(dbPath string) ([]ArtifactRecord, []Finding) {
 	var records []ArtifactRecord
 	var findings []Finding
 
+	dbMtime := fileModTimeRFC3339(dbPath)
 	for _, r := range rows {
 		var parts []string
 		for _, v := range r.Values {
@@ -36,6 +37,7 @@ func AuditRAGDatabase(dbPath string) ([]ArtifactRecord, []Finding) {
 		}
 		scrubbed, red := ScrubSecrets(joined)
 		records = append(records, ArtifactRecord{
+			Timestamp:      dbMtime,
 			Agent:          "openclaw",
 			ArtifactSource: filepath.Base(dbPath) + " (" + r.Source + ")",
 			RecordType:     "rag_chunk",
@@ -87,21 +89,36 @@ func ParseOpenClaw(root string) ([]ArtifactRecord, []Finding, []SealedArtifact) 
 		if err != nil && len(rows) == 0 {
 			continue
 		}
+		dbMtime := fileModTimeRFC3339(db)
 		for _, r := range rows {
 			var parts []string
+			var ts, toolName string
 			for _, v := range r.Values {
 				if s := v.String(); s != "" {
 					parts = append(parts, s)
+					if t, _, _, tn, _ := extractJSONEventMeta(s); t != "" || tn != "" {
+						if t != "" {
+							ts = t
+						}
+						if tn != "" {
+							toolName = tn
+						}
+					}
 				}
+			}
+			if ts == "" {
+				ts = dbMtime
 			}
 			txt, red := ScrubSecrets(strings.Join(parts, " | "))
 			if txt == "" {
 				continue
 			}
 			records = append(records, ArtifactRecord{
+				Timestamp:      ts,
 				Agent:          "openclaw",
 				ArtifactSource: filepath.Base(db) + " (" + r.Source + ")",
 				RecordType:     "openclaw_session",
+				ToolName:       toolName,
 				MessagePreview: Preview(txt, 240),
 				RecoveredDel:   r.Deleted,
 				RedactedSecret: red,
@@ -127,6 +144,7 @@ func ParseOpenClaw(root string) ([]ArtifactRecord, []Finding, []SealedArtifact) 
 		if b, err := os.ReadFile(cfg); err == nil && len(b) > 0 {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
+				Timestamp:      fileModTimeRFC3339(cfg),
 				Agent:          "openclaw",
 				ArtifactSource: filepath.Base(cfg),
 				RecordType:     "mcp_or_agent_config",
@@ -143,6 +161,7 @@ func ParseOpenClaw(root string) ([]ArtifactRecord, []Finding, []SealedArtifact) 
 	if sa, err := SealFileSHA256("openclaw", credEnc); err == nil {
 		sealed = append(sealed, *sa)
 		records = append(records, ArtifactRecord{
+			Timestamp:      sa.ModTimeUTC,
 			Agent:          "openclaw",
 			ArtifactSource: "credentials.enc",
 			RecordType:     "encrypted_sealed",
