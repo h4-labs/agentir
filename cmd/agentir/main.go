@@ -16,7 +16,7 @@ import (
 	"github.com/h4-labs/agentir/internal/telemetry"
 )
 
-var version = "0.3.0"
+var version = "0.4.0"
 
 func main() {
 	telemetry.ProductVersion = version
@@ -25,6 +25,10 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "self-audit":
+		os.Exit(runSelfAudit(os.Args[2:]))
+	case "demo":
+		os.Exit(runDemo(os.Args[2:]))
 	case "collect":
 		os.Exit(runCollect(os.Args[2:]))
 	case "carve-sqlite":
@@ -52,6 +56,8 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `agentir — Offline DFIR parser, SQLite WAL/freelist/journal carver, and RAG poisoning auditor for AI coding agents
 
 Usage:
+  agentir self-audit [flags]                     Fast offline workstation security scorecard (<5s)
+  agentir demo [--json] [--html <file>]          Run offline synthetic multi-agent DFIR demo
   agentir collect [flags]                        Collect, carve, redact secrets, and hunt across 10 AI coding agents
   agentir reconcile --wire <f> --endpoint <f>    Correlate agenttap wire OCSF against endpoint CaseReport
   agentir report --case <f> [--reconcile <f>]    Render zero-CDN interactive HTML DFIR dossier
