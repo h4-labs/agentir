@@ -1,5 +1,7 @@
 # agentir
 
+[![CI](https://github.com/h4-labs/agentir/actions/workflows/ci.yml/badge.svg)](https://github.com/h4-labs/agentir/actions/workflows/ci.yml)
+
 **Recover deleted AI coding agent histories, SQLite WAL/rollback-journal frames, and poisoned RAG memory after an incident — completely offline.**
 
 When an autonomous coding agent compromises credentials, executes unlogged commands, or leaves truncated local databases behind, wire logs alone rarely survive cleanly on disk. `agentir` (`CGO_ENABLED=0`) opens agent SQLite databases read-only without locking active IDEs, carves deleted rows across B-tree gaps, freelists, orphan `-wal` frames, and `-journal` (`DELETE` & zeroed `PERSIST`) pre-image pages, redacts live credentials deterministically, and correlates host evidence against [agenttap](https://github.com/h4-labs/agenttap) chained wire OCSF logs.
