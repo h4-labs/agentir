@@ -121,7 +121,7 @@ func ParseAiderAndWindsurf(root, workspace string) ([]ArtifactRecord, []Finding,
 	return records, findings, sealed
 }
 
-// CollectAll executes forensic artifact extraction and carving across all 10 AI coding agents.
+// CollectAll executes forensic artifact extraction and carving across all 16 AI coding agents.
 func CollectAll(opts CollectOptions) *CaseReport {
 	root := opts.RootPath
 	if root == "" {
@@ -177,6 +177,24 @@ func CollectAll(opts CollectOptions) *CaseReport {
 
 	rCop, fCop := ParseCopilot(root, ws)
 	addBatch(rCop, fCop, nil)
+
+	rZed, fZed := ParseZed(root)
+	addBatch(rZed, fZed, nil)
+
+	rKiro, fKiro := ParseKiro(root)
+	addBatch(rKiro, fKiro, nil)
+
+	rAmp, fAmp := ParseAmp(root)
+	addBatch(rAmp, fAmp, nil)
+
+	rGoose, fGoose := ParseGoose(root)
+	addBatch(rGoose, fGoose, nil)
+
+	rCont, fCont := ParseContinue(root)
+	addBatch(rCont, fCont, nil)
+
+	rOCode, fOCode := ParseOpenCode(root)
+	addBatch(rOCode, fOCode, nil)
 
 	seenManifest := make(map[string]bool)
 	for _, r := range rep.Records {
