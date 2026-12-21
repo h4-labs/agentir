@@ -75,4 +75,4 @@ go test -race -cover -count=1 ./...
 go build -o /tmp/agentir ./cmd/agentir && python3 bench/sqlite_survival_bench.py --bin /tmp/agentir
 ```
 
-Measured on `v0.5.1` (25 synthetic rows per DB, 1 API-key canary per row): **100% (25/25)** recovered and **100% redacted** across `DELETE + secure_delete=OFF` (`5.0 ms`), `WAL uncheckpointed` (`4.9 ms`), and `Orphan -wal` (`4.8 ms`); **0% (0/25)** on the `secure_delete=ON + VACUUM` negative control.
+Measured on `v0.6.0` (25 synthetic rows per DB, 1 API-key canary per row): **100% (25/25)** recovered and **100% redacted** across `DELETE + secure_delete=OFF` (`5.0 ms`), `WAL uncheckpointed` (`4.9 ms`), and `Orphan -wal` (`4.8 ms`); **0% (0/25)** on the `secure_delete=ON + VACUUM` negative control.

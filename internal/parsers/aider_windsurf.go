@@ -196,6 +196,12 @@ func CollectAll(opts CollectOptions) *CaseReport {
 	rOCode, fOCode := ParseOpenCode(root)
 	addBatch(rOCode, fOCode, nil)
 
+	rAQ, fAQ := ParseAmazonQ(root)
+	addBatch(rAQ, fAQ, nil)
+
+	rTrae, fTrae := ParseTrae(root)
+	addBatch(rTrae, fTrae, nil)
+
 	seenManifest := make(map[string]bool)
 	for _, r := range rep.Records {
 		if r.SourceFile == "" || seenManifest[r.SourceFile] {

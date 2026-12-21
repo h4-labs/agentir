@@ -16,7 +16,7 @@ import (
 	"github.com/h4-labs/agentir/internal/telemetry"
 )
 
-var version = "0.5.1"
+var version = "0.6.0"
 
 func main() {
 	telemetry.ProductVersion = version
@@ -58,7 +58,7 @@ func usage() {
 Usage:
   agentir self-audit [flags]                     Fast offline workstation security scorecard (<5s)
   agentir demo [--json] [--html <file>]          Run offline synthetic multi-agent DFIR demo
-  agentir collect [flags]                        Collect, carve, redact secrets, and hunt across 16 AI coding agents
+  agentir collect [flags]                        Collect, carve, redact secrets, and hunt across 18 AI coding agents
   agentir reconcile --wire <f> --endpoint <f>    Correlate agenttap wire OCSF against endpoint CaseReport
   agentir report --case <f> [--reconcile <f>]    Render zero-CDN interactive HTML DFIR dossier
   agentir carve-sqlite --db <file> [flags]       Read-only B-Tree, freelist, unallocated, WAL, and -journal SQLite carver
