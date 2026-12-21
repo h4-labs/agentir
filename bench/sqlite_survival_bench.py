@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Reproducible SQLite3 deletion-survival & redaction benchmark for agentir.
+"""Reproducible SQLite3 deletion-survival & redaction benchmark v2 for agentir.
 
 Creates synthetic Cursor-layout (`state.vscdb`) and OpenCode-layout (`opencode.db`)
-SQLite3 databases under four real-world storage conditions:
+SQLite3 databases across 8 real-world storage conditions:
 
-  1. delete_secure_off   - PRAGMA journal_mode=DELETE, secure_delete=OFF, rows deleted
-  2. wal_uncheckpointed  - PRAGMA journal_mode=WAL, rows inserted then deleted before checkpoint
-  3. orphan_wal          - Main DB truncated to 0 bytes while historical -wal remains on disk
-  4. vacuum_secure_on    - Honest negative control: PRAGMA secure_delete=ON + VACUUM
+  1. delete_secure_off_4k   - 4 KiB UTF-8, DELETE, secure_delete=OFF (50 rows)
+  2. wal_uncheckpointed_4k  - 4 KiB UTF-8, uncheckpointed WAL after DELETE (50 rows)
+  3. orphan_wal_4k          - Main DB truncated to 0 bytes with orphan -wal (50 rows)
+  4. delete_secure_off_1k   - 1 KiB page size, DELETE, secure_delete=OFF (25 rows)
+  5. delete_secure_off_16k  - 16 KiB page size, DELETE, secure_delete=OFF (50 rows)
+  6. delete_utf16le_4k      - UTF-16LE encoding, DELETE, secure_delete=OFF (25 rows)
+  7. delete_overflow_6k     - >6 KiB overflow payloads (>1 page), DELETE (15 rows)
+  8. vacuum_secure_on       - Honest negative control: secure_delete=ON + VACUUM (25 rows)
 
 Runs the compiled `agentir collect` binary against each isolated temporary root,
 verifies deterministic secret redaction (zero raw canary secrets in JSON output),
@@ -24,22 +28,22 @@ import tempfile
 import time
 
 SECRET_CANARY = "sk-proj-BENCHMARKCANARY1234567890ABCDEFGH"
-ROW_COUNT = 25
 
 
-def _seed_cursor_rows(cur, prefix):
+def _seed_cursor_rows(cur, prefix, count, pad_len=0):
     cur.execute(
         "CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value TEXT)"
     )
     cur.execute(
         "CREATE TABLE IF NOT EXISTS cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value TEXT)"
     )
-    for i in range(ROW_COUNT):
+    pad = "x" * pad_len
+    for i in range(count):
         token = f"{prefix}-{i:02d}"
         payload = json.dumps(
             {
                 "type": 1,
-                "text": f"synthetic tool output {token} key={SECRET_CANARY}",
+                "text": f"synthetic tool output {token} key={SECRET_CANARY} {pad}".strip(),
             }
         )
         cur.execute(
@@ -48,46 +52,45 @@ def _seed_cursor_rows(cur, prefix):
         )
 
 
-def _scenario_delete_secure_off(db_path):
+def _run_delete(db_path, prefix, count, page_size=4096, encoding="UTF-8", pad_len=0):
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
+    cur.execute(f"PRAGMA page_size={page_size}")
+    cur.execute(f'PRAGMA encoding="{encoding}"')
     cur.execute("PRAGMA journal_mode=DELETE")
     cur.execute("PRAGMA secure_delete=OFF")
-    _seed_cursor_rows(cur, "DELOFF")
+    _seed_cursor_rows(cur, prefix, count, pad_len=pad_len)
     conn.commit()
     cur.execute("DELETE FROM cursorDiskKV")
     conn.commit()
     conn.close()
-    return "DELOFF"
+    return prefix, count
 
 
-def _scenario_wal_uncheckpointed(db_path):
+def _scenario_wal(db_path, prefix="WALDEL", count=50):
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
     cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("PRAGMA wal_autocheckpoint=0")
     cur.execute("PRAGMA secure_delete=OFF")
-    _seed_cursor_rows(cur, "WALDEL")
+    _seed_cursor_rows(cur, prefix, count)
     conn.commit()
-    # Delete rows inside a second transaction while WAL keeps the pre-delete frames.
     cur.execute("DELETE FROM cursorDiskKV")
     conn.commit()
-    # Copy active -wal aside before closing (closing the last connection auto-checkpoints).
     wal_src = db_path + "-wal"
     wal_bytes = open(wal_src, "rb").read() if os.path.exists(wal_src) else b""
     conn.close()
     if wal_bytes:
         with open(wal_src, "wb") as wf:
             wf.write(wal_bytes)
-    return "WALDEL"
+    return prefix, count
 
 
 def _scenario_orphan_wal(db_path):
-    _scenario_wal_uncheckpointed(db_path)
-    # Truncate main DB to 0 bytes to simulate wipe leaving orphan -wal behind.
+    prefix, count = _scenario_wal(db_path, prefix="ORPHWAL", count=50)
     with open(db_path, "wb"):
         pass
-    return "WALDEL"
+    return prefix, count
 
 
 def _scenario_vacuum_secure_on(db_path):
@@ -95,20 +98,24 @@ def _scenario_vacuum_secure_on(db_path):
     cur = conn.cursor()
     cur.execute("PRAGMA journal_mode=DELETE")
     cur.execute("PRAGMA secure_delete=ON")
-    _seed_cursor_rows(cur, "VACSEC")
+    _seed_cursor_rows(cur, "VACSEC", 25)
     conn.commit()
     cur.execute("DELETE FROM cursorDiskKV")
     conn.commit()
     cur.execute("VACUUM")
     conn.commit()
     conn.close()
-    return "VACSEC"
+    return "VACSEC", 25
 
 
 SCENARIOS = [
-    ("delete_secure_off", "DELETE + secure_delete=OFF (deleted rows)", _scenario_delete_secure_off),
-    ("wal_uncheckpointed", "WAL uncheckpointed (deleted rows)", _scenario_wal_uncheckpointed),
-    ("orphan_wal", "Orphan -wal (0-byte main DB)", _scenario_orphan_wal),
+    ("delete_secure_off_4k", "DELETE + secure_delete=OFF (4 KiB UTF-8)", lambda p: _run_delete(p, "DEL4K", 50, page_size=4096)),
+    ("wal_uncheckpointed_4k", "WAL uncheckpointed (4 KiB UTF-8)", _scenario_wal),
+    ("orphan_wal_4k", "Orphan -wal (0-byte main DB)", _scenario_orphan_wal),
+    ("delete_secure_off_1k", "DELETE + secure_delete=OFF (1 KiB pages)", lambda p: _run_delete(p, "DEL1K", 25, page_size=1024)),
+    ("delete_secure_off_16k", "DELETE + secure_delete=OFF (16 KiB pages)", lambda p: _run_delete(p, "DEL16K", 50, page_size=16384)),
+    ("delete_utf16le_4k", "DELETE + secure_delete=OFF (UTF-16LE)", lambda p: _run_delete(p, "DELU16", 25, page_size=4096, encoding="UTF-16le")),
+    ("delete_overflow_6k", "DELETE + overflow payload (>6 KiB/row)", lambda p: _run_delete(p, "DELOVF", 15, page_size=4096, pad_len=6200)),
     ("vacuum_secure_on", "secure_delete=ON + VACUUM (negative control)", _scenario_vacuum_secure_on),
 ]
 
@@ -120,7 +127,7 @@ def run_benchmark(agentir_bin):
             db_dir = os.path.join(tmp, ".config", "Cursor", "User", "globalStorage")
             os.makedirs(db_dir, exist_ok=True)
             db_path = os.path.join(db_dir, "state.vscdb")
-            prefix = builder(db_path)
+            prefix, count = builder(db_path)
 
             out_json = os.path.join(tmp, "case.json")
             t0 = time.perf_counter()
@@ -144,15 +151,16 @@ def run_benchmark(agentir_bin):
                 preview = rec.get("message_preview", "")
                 if rec.get("redacted_secret"):
                     redacted_cnt += 1
-                for i in range(ROW_COUNT):
+                for i in range(count):
                     tok = f"{prefix}-{i:02d}"
                     if tok in preview:
                         recovered_tokens.add(tok)
 
             rows.append(
                 {
+                    "key": key,
                     "scenario": label,
-                    "seeded": ROW_COUNT,
+                    "seeded": count,
                     "recovered": len(recovered_tokens),
                     "carved_deleted": carved_deleted,
                     "redacted": redacted_cnt,
@@ -165,7 +173,7 @@ def run_benchmark(agentir_bin):
 
 def to_markdown(rows):
     lines = [
-        "| Scenario | Seeded Rows | Unique Tokens Recovered | `carvedDeletedCount` | Redacted Records | Raw Canary Leaked | Collect Latency |",
+        "| Scenario | Seeded | Unique Tokens Recovered | `carvedDeletedCount` | Redacted | Raw Canary Leaked | Latency |",
         "|---|---:|---:|---:|---:|---|---:|",
     ]
     for r in rows:

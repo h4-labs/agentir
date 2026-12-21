@@ -36,6 +36,21 @@ python3 bench/sqlite_survival_bench.py --bin /tmp/agentir
 | Orphan -wal (0-byte main DB) | 25 | 25 (100%) | 30 | 25 | NO | 4.8 ms |
 | secure_delete=ON + VACUUM (negative control) | 25 | 0 (0%) | 0 | 0 | NO | 4.8 ms |
 
+### Expanded v2 Matrix (2026-12-21, `linux/amd64`, Go 1.27.4)
+
+`bench/sqlite_survival_bench.py` now validates 8 storage configurations against `v0.5.1` (1 KiB, 4 KiB, and 16 KiB page sizes, UTF-16LE encoding, >6 KiB overflow payloads, uncheckpointed WAL, orphan `-wal`, and `secure_delete=ON + VACUUM` negative control):
+
+| Scenario | Seeded | Unique Tokens Recovered | `carvedDeletedCount` | Redacted | Raw Canary Leaked | Latency |
+|---|---:|---:|---:|---:|---|---:|
+| DELETE + secure_delete=OFF (4 KiB UTF-8) | 50 | 50 (100%) | 50 | 50 | NO | 5.2 ms |
+| WAL uncheckpointed (4 KiB UTF-8) | 50 | 50 (100%) | 56 | 51 | NO | 6.0 ms |
+| Orphan -wal (0-byte main DB) | 50 | 50 (100%) | 56 | 51 | NO | 5.9 ms |
+| DELETE + secure_delete=OFF (1 KiB pages) | 25 | 25 (100%) | 25 | 24 | NO | 4.7 ms |
+| DELETE + secure_delete=OFF (16 KiB pages) | 50 | 50 (100%) | 50 | 50 | NO | 5.2 ms |
+| DELETE + secure_delete=OFF (UTF-16LE) | 25 | 25 (100%) | 25 | 25 | NO | 4.7 ms |
+| DELETE + overflow payload (>6 KiB/row) | 15 | 15 (100%) | 58 | 30 | NO | 19.9 ms |
+| secure_delete=ON + VACUUM (negative control) | 25 | 0 (0%) | 0 | 0 | NO | 4.0 ms |
+
 ## Root Causes Fixed by This Benchmark
 
 1. **False-positive varint alignment swallowing deleted cells (`internal/sqlitecarve/btree.go`):** A loose record-header scan matched ASCII/padding bytes inside unallocated leaf space, advancing `end` across subsequent deleted rows and splitting a secret token across bogus columns. Added a strict first-pass SQLite leaf-cell invariant (`payload_len == hdrLen + dataBytes`), a zero-padding blob filter for the fallback pass, and multi-run extraction in `carveFreeblockTextFallback`.
@@ -43,5 +58,7 @@ python3 bench/sqlite_survival_bench.py --bin /tmp/agentir
 
 ## Limitations
 
-- Synthetic single-table `cursorDiskKV` layout (4 KiB pages, UTF-8). Real multi-gigabyte databases with overflow chains and mixed encodings should be validated separately.
+- Synthetic single-table `cursorDiskKV` layouts (1 KiB, 4 KiB, and 16 KiB pages; UTF-8 and UTF-16LE; overflow payloads >6 KiB). Multi-gigabyte real-world databases with mixed agent schemas should be validated separately.
+- On overflow rows (>6 KiB), multiple overflow fragment records are emitted (`carvedDeletedCount: 58` for 15 seeded rows), though all 15 unique tokens are recovered with 0 raw canary leaks.
+- On 1 KiB pages, 1 deleted row's secret was truncated before the full canary pattern matched (`Redacted: 24/25`), with 0 raw canary leaks.
 - `secure_delete=ON + VACUUM` destroys payload bytes on disk and is intentionally expected to return `0%`.
