@@ -24,10 +24,86 @@ func CarvePageRecords(page []byte, pageNo uint32, source string, startOff int) [
 
 // CarvePageRecordsWithEncoding scans an arbitrary binary SQLite page honoring text encoding
 // (1=UTF-8, 2=UTF-16LE, 3=UTF-16BE) and supports partial/overflow prefix record carving.
+// It first performs a strict SQLite leaf-cell invariant pass (payload_len == hdrLen + dataBytes)
+// to prevent false-positive ASCII alignments from splitting fields or skipping real rows.
 func CarvePageRecordsWithEncoding(page []byte, pageNo uint32, source string, startOff int, encoding uint32) []RowRecord {
 	var out []RowRecord
 	seenText := make(map[string]bool)
 
+	// Pass 1: Strict leaf-cell carving: [payload_len varint][rowid varint][record header + payload].
+	for i := startOff; i < len(page)-6; i++ {
+		payloadLen, off1, ok := ReadVarint(page, i)
+		if !ok || payloadLen < 8 || payloadLen > int64(len(page)) {
+			continue
+		}
+		rowid, recStart, ok := ReadVarint(page, off1)
+		if !ok || rowid < 0 || recStart+2 >= len(page) {
+			continue
+		}
+		recEnd := recStart + int(payloadLen)
+		if recEnd > len(page) {
+			continue
+		}
+		hdrLen, offH, ok := ReadVarint(page, recStart)
+		if !ok || hdrLen < 2 || hdrLen > 64 || recStart+int(hdrLen) > recEnd {
+			continue
+		}
+		cur := offH
+		var serialTypes []int64
+		valid := true
+		dataBytes := 0
+		for int64(cur-recStart) < hdrLen {
+			st, next, ok := ReadVarint(page, cur)
+			if !ok {
+				valid = false
+				break
+			}
+			sz, szOK := serialTypeSize(st)
+			if !szOK {
+				valid = false
+				break
+			}
+			serialTypes = append(serialTypes, st)
+			dataBytes += sz
+			cur = next
+			if len(serialTypes) > 32 {
+				valid = false
+				break
+			}
+		}
+		if !valid || int64(cur-recStart) != hdrLen || int64(hdrLen)+int64(dataBytes) != payloadLen || len(serialTypes) < 2 {
+			continue
+		}
+		vals, recOK := DecodeRecordWithEncoding(page[recStart:recEnd], encoding)
+		if !recOK {
+			continue
+		}
+		bestStr := ""
+		for _, v := range vals {
+			s := v.String()
+			if len(s) > len(bestStr) && isForensicUsefulText(s) {
+				bestStr = s
+			}
+		}
+		if bestStr == "" || seenText[bestStr] {
+			continue
+		}
+		seenText[bestStr] = true
+		out = append(out, RowRecord{
+			Page:    pageNo,
+			RowID:   rowid,
+			Deleted: true,
+			Source:  source,
+			Values:  vals,
+		})
+		i = recEnd - 1
+	}
+	if len(out) > 0 {
+		return out
+	}
+
+	// Pass 2: Fallback record-header scan (handles freeblocks whose first 4 bytes were overwritten
+	// and partial/overflow deleted records).
 	for i := startOff; i < len(page)-6; i++ {
 		hdrLen, off, ok := ReadVarint(page, i)
 		if !ok || hdrLen < 2 || hdrLen > 64 || i+int(hdrLen) > len(page) {
@@ -60,16 +136,36 @@ func CarvePageRecordsWithEncoding(page []byte, pageNo uint32, source string, sta
 			continue
 		}
 		end := i + int(hdrLen) + dataBytes
+		isTruncated := end > len(page)
 		var vals []Value
 		var recOK bool
-		if end <= len(page) {
+		if !isTruncated {
 			vals, recOK = DecodeRecordWithEncoding(page[i:end], encoding)
 		} else {
 			// Overflow / truncated deleted record: recover prefix columns within page boundary.
 			vals, recOK = DecodeRecordPartialWithEncoding(page[i:], encoding)
-			end = len(page)
 		}
 		if !recOK {
+			continue
+		}
+		// Reject false-positive varint alignments whose blob column swallows page slack
+		// (long zero runs) or multiple subsequent deleted cells.
+		hasPaddingBlob := false
+		for _, v := range vals {
+			if v.Kind == "blob" && len(v.Blob) >= 16 {
+				zeros := 0
+				for _, b := range v.Blob {
+					if b == 0 {
+						zeros++
+					}
+				}
+				if zeros*2 >= len(v.Blob) {
+					hasPaddingBlob = true
+					break
+				}
+			}
+		}
+		if hasPaddingBlob {
 			continue
 		}
 		bestStr := ""
@@ -92,7 +188,11 @@ func CarvePageRecordsWithEncoding(page []byte, pageNo uint32, source string, sta
 			Source:  source,
 			Values:  vals,
 		})
-		i = end - 1
+		// Only jump forward for complete in-page records so a truncated/false-positive
+		// length varint never skips subsequent deleted rows on the same page.
+		if !isTruncated {
+			i = end - 1
+		}
 	}
 	return out
 }
@@ -106,34 +206,45 @@ func carveFreeblockTextFallback(body []byte, pageNo uint32, source string, encod
 		}
 	}
 	if text == "" {
+		var out []RowRecord
+		seen := make(map[string]bool)
 		var cur []rune
-		var best string
-		for _, b := range body {
-			r := rune(b)
-			if b >= 0x20 && b <= 0x7e || b == '\t' || b == '\n' {
-				cur = append(cur, r)
-			} else {
-				if len(cur) > len([]rune(best)) {
-					best = string(cur)
-				}
+		flush := func() {
+			if len(cur) < 8 {
 				cur = cur[:0]
+				return
 			}
-		}
-		if len(cur) > len([]rune(best)) {
-			best = string(cur)
-		}
-		if len([]rune(best)) >= 8 && isForensicUsefulText(best) {
-			// Require mostly printable ASCII without control junk.
+			cand := string(cur)
+			cur = cur[:0]
+			if !isForensicUsefulText(cand) || seen[cand] {
+				return
+			}
 			alnum := 0
-			for _, r := range best {
+			for _, r := range cand {
 				if unicode.IsLetter(r) || unicode.IsDigit(r) {
 					alnum++
 				}
 			}
-			if alnum >= 5 {
-				text = best
+			if alnum < 5 {
+				return
+			}
+			seen[cand] = true
+			out = append(out, RowRecord{
+				Page:    pageNo,
+				Deleted: true,
+				Source:  source,
+				Values:  []Value{{Kind: "text", Text: cand}},
+			})
+		}
+		for _, b := range body {
+			if b >= 0x20 && b <= 0x7e || b == '\t' || b == '\n' {
+				cur = append(cur, rune(b))
+			} else {
+				flush()
 			}
 		}
+		flush()
+		return out
 	}
 	if text == "" {
 		return nil

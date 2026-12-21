@@ -98,8 +98,13 @@ func ParseCursor(root string) ([]ArtifactRecord, []Finding) {
 			if ts == "" {
 				ts = dbMtime
 			}
-			scrubbed, didRed := ScrubSecrets(val)
-			combined := key + ": " + scrubbed
+			scrubbedKey, redKey := ScrubSecrets(key)
+			scrubbedVal, redVal := ScrubSecrets(val)
+			didRed := redKey || redVal
+			combined := scrubbedKey + ": " + scrubbedVal
+			if scrubbedVal == "" {
+				combined = scrubbedKey
+			}
 			records = append(records, ArtifactRecord{
 				Timestamp:      ts,
 				Agent:          "cursor",
@@ -107,7 +112,7 @@ func ParseCursor(root string) ([]ArtifactRecord, []Finding) {
 				RecordType:     mapCursorRecType(r.Deleted),
 				SessionID:      sid,
 				ToolName:       toolName,
-				CommandOrPath:  key,
+				CommandOrPath:  scrubbedKey,
 				MessagePreview: Preview(combined, 240),
 				RecoveredDel:   r.Deleted,
 				RedactedSecret: didRed,
