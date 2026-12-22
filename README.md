@@ -9,7 +9,7 @@ When an autonomous coding agent compromises credentials, executes unlogged comma
 ## What `agentir` Does
 
 - **Zero-CGO Streaming SQLite3 + WAL + Freelist + Rollback-Journal Carver (`internal/sqlitecarve`):** Opens active DBs read-only without acquiring SQLite locks, replays uncheckpointed `-wal` frames, carves unallocated B-tree leaf gaps and freelist pages, and extracts pre-image rows from active rollback `-journal` headers (`d9 d5 05 f9 ...`), `PRAGMA journal_mode=PERSIST` zeroed journals, and orphan `-wal`/`-journal` files paired with `0`-byte databases.
-- **16 Supported AI Coding Agent Ecosystems (`internal/parsers`):**
+- **18 Supported AI Coding Agent Ecosystems (`internal/parsers`):**
   - **Cursor IDE & CLI:** `state.vscdb` and `store.db` (+ WAL/freelist/journal carving) with automatic redaction of `cursorAuth/accessToken` and `cursorAuth/refreshToken`.
   - **OpenAI Codex:** `state_*.sqlite`, `logs_*.sqlite`, `thread_history_*.sqlite`, orphan sidecars, `sessions/**/rollout-*.jsonl`, and `history.jsonl`, flagging missing transcripts via `AGENTIR-ANTIFORENSICS-001`.
   - **Claude Code:** Active `projects/*/*.jsonl`, post-30-day residual `history.jsonl`, 7-day VS Code `cache/sync-queue.json`, and hooks/MCP configs.
@@ -25,6 +25,8 @@ When an autonomous coding agent compromises credentials, executes unlogged comma
   - **Goose (Block):** Collects `config.yaml`, redacted `secrets.yaml`, and carves `sessions.db` across Windows, macOS, and Linux.
   - **Continue (`continue.dev`):** Collects `config.yaml`/`config.json`/`config.ts`, `rules/*`, and `sessions/*.json`.
   - **OpenCode:** Collects `.config/opencode`, `.local/share/opencode`, `.local/state/opencode`, and carves `opencode.db` (+ WAL/freelist).
+  - **Amazon Q Developer:** Collects `.aws/amazonq/` configs, `mcp.json`, agent definitions, history files, and carves `data.sqlite3` / `*.db` stores across Windows, macOS, and Linux.
+  - **Trae AI IDE:** Collects `.trae/` (`mcp.json`, `hooks.json`, `rules/*`), `settings.json`, logs, and VS Code-layout `state.vscdb` across Windows, macOS, and Linux.
 - **Cross-Layer Reconciliation & Offline HTML Dossier:**
   - `agentir reconcile --wire <ocsf.jsonl> --endpoint <case.json>` verifies wire OCSF SHA-256/HMAC integrity and detects unlogged host executions or missing wire records.
   - `agentir report --case <case.json> [--reconcile <recon.json>] --out dossier.html` renders a zero-CDN, XSS-escaped dark-mode HTML DFIR dossier with live search and severity/agent filters.
