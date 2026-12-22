@@ -79,4 +79,30 @@ func TestCLIMissingRequiredFlags(t *testing.T) {
 	if rc := runReport(nil); rc != 2 {
 		t.Fatalf("expected exit 2 from report without --case, got %d", rc)
 	}
+	if rc := runReport([]string{"--case", filepath.Join(t.TempDir(), "missing.json"), "--out", filepath.Join(t.TempDir(), "out.html")}); rc != 1 {
+		t.Fatalf("expected exit 1 for missing case JSON, got %d", rc)
+	}
+	if rc := runCarveSQLite([]string{"--db", filepath.Join(t.TempDir(), "missing.sqlite")}); rc != 1 {
+		t.Fatalf("expected exit 1 for missing sqlite db, got %d", rc)
+	}
+}
+
+func TestCLICollectMarkdownAndCarveAndAuditRAG(t *testing.T) {
+	root := t.TempDir()
+	// Empty root markdown collect exits 0 cleanly.
+	if rc := runCollect([]string{"--root", root, "--format", "markdown"}); rc != 0 {
+		t.Fatalf("expected exit 0 for clean markdown collect, got %d", rc)
+	}
+	// audit-rag on missing/empty DB exits 0 with 0 findings.
+	emptyDB := filepath.Join(root, "empty.sqlite")
+	if err := os.WriteFile(emptyDB, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rc := runAuditRAG([]string{"--db", emptyDB}); rc != 0 {
+		t.Fatalf("expected exit 0 for audit-rag on empty db, got %d", rc)
+	}
+	// carve-sqlite with --table filter on empty DB exits 1 (ErrEmptyDB, 0 rows).
+	if rc := runCarveSQLite([]string{"--db", emptyDB, "--table", "cursorDiskKV,ItemTable"}); rc != 1 {
+		t.Fatalf("expected exit 1 for carve-sqlite on 0-byte db, got %d", rc)
+	}
 }

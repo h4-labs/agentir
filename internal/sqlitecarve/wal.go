@@ -27,7 +27,7 @@ type WALFrame struct {
 
 // ReadWAL parses an entire SQLite3 -wal sidecar read-only without needing the main DB file.
 func ReadWAL(walPath string) (*WALSnapshot, error) {
-	b, err := os.ReadFile(walPath)
+	b, err := readBoundedFile(walPath, maxSidecarBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +145,11 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 			rows = append(rows, r)
 		}
 	}
-	rows = append(rows, CarveRollbackJournal(dbPath+"-journal", 4096, 1, liveText)...)
+	fallbackPg := 4096
+	if walSnap != nil && isValidPowerOfTwo(walSnap.PageSize, 512, 65536) {
+		fallbackPg = walSnap.PageSize
+	}
+	rows = append(rows, CarveRollbackJournal(dbPath+"-journal", fallbackPg, 1, liveText)...)
 	if len(rows) > 0 || (walSnap != nil && len(walSnap.AllFrames) > 0) {
 		return rows, walSnap, nil
 	}

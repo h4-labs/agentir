@@ -131,3 +131,58 @@ INSERT INTO msgs(id, body) VALUES (1, 'ACTIVE_JOURNAL_PREIMAGE_ROW_MAGIC');
 		t.Fatalf("expected error on invalid journal magic")
 	}
 }
+
+func TestReadBoundedFileAndHeaderWALEdgeCases(t *testing.T) {
+	dir := t.TempDir()
+	// Oversized sidecar guard.
+	p := filepath.Join(dir, "small.bin")
+	if err := os.WriteFile(p, []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBoundedFile(p, 5); err == nil {
+		t.Fatal("expected error for file exceeding maxBytes")
+	}
+	if got, err := readBoundedFile(p, 10); err != nil || string(got) != "0123456789" {
+		t.Fatalf("expected exact read at limit, got %q err=%v", string(got), err)
+	}
+
+	// Short journal (<28 bytes) returns empty snapshot without error.
+	shortJ := filepath.Join(dir, "short.sqlite-journal")
+	_ = os.WriteFile(shortJ, []byte{0x01, 0x02}, 0o600)
+	if snap, err := ReadRollbackJournal(shortJ, 100); err != nil || snap.PageSize != 4096 || len(snap.AllPages) != 0 {
+		t.Fatalf("unexpected short journal snapshot: %+v err=%v", snap, err)
+	}
+
+	// Invalid WAL magic and page size rejected.
+	badWAL := filepath.Join(dir, "bad.sqlite-wal")
+	walBuf := make([]byte, 32)
+	_ = os.WriteFile(badWAL, walBuf, 0o600)
+	if _, err := ReadWAL(badWAL); err == nil {
+		t.Fatal("expected error on invalid WAL magic")
+	}
+	walBuf[0], walBuf[1], walBuf[2], walBuf[3] = 0x37, 0x7f, 0x06, 0x82
+	walBuf[11] = 0x03 // non-power-of-two page size
+	_ = os.WriteFile(badWAL, walBuf, 0o600)
+	if _, err := ReadWAL(badWAL); err == nil {
+		t.Fatal("expected error on invalid WAL page size")
+	}
+
+	// ParseHeader edge cases: empty, bad magic, bad page size, bad reserved bytes.
+	if _, err := ParseHeader(strings.NewReader(""), 0); err == nil {
+		t.Fatal("expected ErrEmptyDB")
+	}
+	hdr := make([]byte, 100)
+	if _, err := ParseHeader(strings.NewReader(string(hdr)), 100); err == nil {
+		t.Fatal("expected ErrBadMagic")
+	}
+	copy(hdr[0:16], SQLiteMagic)
+	hdr[16], hdr[17] = 0x01, 0x00 // 256 < 512
+	if _, err := ParseHeader(strings.NewReader(string(hdr)), 100); err == nil {
+		t.Fatal("expected ErrBadPageSz")
+	}
+	hdr[16], hdr[17] = 0x10, 0x00 // 4096
+	hdr[20] = 250                 // ok
+	if h, err := ParseHeader(strings.NewReader(string(hdr)), 100); err != nil || h.UsableSize != 4096-250 {
+		t.Fatalf("unexpected valid header with reserved=250: %+v err=%v", h, err)
+	}
+}

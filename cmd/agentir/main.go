@@ -16,7 +16,7 @@ import (
 	"github.com/h4-labs/agentir/internal/telemetry"
 )
 
-var version = "0.6.0"
+var version = "0.6.1"
 
 func main() {
 	telemetry.ProductVersion = version

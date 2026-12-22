@@ -4,8 +4,30 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"io"
 	"os"
 )
+
+const maxSidecarBytes = 128 << 20 // 128 MiB safety cap for -wal / -journal sidecars
+
+func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err == nil && st.Size() > maxBytes {
+		return nil, fmt.Errorf("sqlitecarve: sidecar %q exceeds %d-byte limit (%d bytes)", path, maxBytes, st.Size())
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxBytes {
+		return nil, fmt.Errorf("sqlitecarve: sidecar %q exceeds %d-byte limit", path, maxBytes)
+	}
+	return b, nil
+}
 
 var rollbackJournalMagic = []byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7}
 
@@ -52,7 +74,7 @@ func alignUp(v, align int) int {
 // It supports both active journals carrying the 8-byte header magic (including multi-segment
 // journals) and committed PRAGMA journal_mode=PERSIST journals whose header sector was zeroed.
 func ReadRollbackJournal(journalPath string, fallbackPageSize int) (*JournalSnapshot, error) {
-	b, err := os.ReadFile(journalPath)
+	b, err := readBoundedFile(journalPath, maxSidecarBytes)
 	if err != nil {
 		return nil, err
 	}
