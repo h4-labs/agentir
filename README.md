@@ -5,10 +5,11 @@
 **Find live API keys, tokens, and session creds leaking across your AI coding agents — including inside *deleted* Cursor/Codex/OpenCode SQLite chats, uncheckpointed `-wal` files, rollback journals, and `.claude/settings.local.json` — without printing a single raw secret.**
 
 ```bash
-agentir leakcheck
+agentir leakcheck             # scan all 18 local AI coding agent stores
+agentir leakcheck --repo .    # also flag keys removed from git but still surviving in agents
 ```
 
-`agentir` (`CGO_ENABLED=0`, MIT, zero network) scans 18 AI coding agent ecosystems offline. Unlike plaintext scanners (`grep`, `ripgrep`), it carves binary SQLite3 B-tree freeblocks, unallocated leaf gaps, UTF-16LE pages, orphan `-wal` frames, and zeroed `PERSIST` rollback journals, deduplicates identical keys by SHA-256 fingerprint across agents, links directly to each provider's rotation page, and prints a non-destructive `VACUUM` scrub plan.
+`agentir` (`CGO_ENABLED=0`, MIT, zero network) combines **237 secret rules** (218 RE2-compiled from [`gitleaks/gitleaks`](THIRD_PARTY_NOTICES.md) MIT with keyword pre-filters & Shannon entropy + 19 AI-provider rules) with a binary SQLite3 carver covering B-tree freeblocks, unallocated leaf gaps, UTF-16LE pages, orphan `-wal` frames, and zeroed `PERSIST` rollback journals. It deduplicates identical keys by SHA-256 fingerprint across agents, links directly to each provider's rotation page, and prints a non-destructive `VACUUM` / orphan-sidecar scrub plan.
 
 ### `agentir leakcheck` vs `grep -arEo` (Reproducible Synthetic Multi-Agent Home)
 
@@ -24,7 +25,7 @@ Run `python3 bench/leakcheck_vs_grep_bench.py --bin ./agentir`:
 | Placeholder fake key (`YOUR_API_KEY_EXAMPLE...`) | **FALSE POSITIVE** | **SKIPPED** | `-` |
 | Negative control (`secure_delete=ON + VACUUM`) | MISS | **MISS** | `-` |
 
-Measured runtime (warm cache, single run): **`5.0 ms`** (`agentir leakcheck`) vs **`4.2 ms`** (`grep -arEo`), **0 raw secrets printed**.
+Measured runtime (warm cache, 237 rules, single run): **`21.1 ms`** (`agentir leakcheck`) vs **`6.7 ms`** (`grep -arEo`, 6 regexes), **0 raw secrets printed**.
 
 ## What `agentir` Also Does (DFIR & Incident Response)
 

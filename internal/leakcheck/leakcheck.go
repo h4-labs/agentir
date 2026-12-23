@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -205,6 +207,7 @@ type KeySummary struct {
 	Agents      []string `json:"agents"`
 	Layers      []string `json:"layers"`
 	Files       []string `json:"files"`
+	GitStatus   string   `json:"gitStatus,omitempty"` // STILL_IN_GIT_HEAD | REMOVED_FROM_GIT_BUT_IN_AGENT | AGENT_ONLY
 }
 
 // VacuumAction provides a non-destructive remediation command for a SQLite store holding deleted secrets.
@@ -218,19 +221,21 @@ type VacuumAction struct {
 
 // Report aggregates zero-leak credential exposures across all discovered AI coding agents.
 type Report struct {
-	GeneratedAt       string         `json:"generatedAt"`
-	RootPath          string         `json:"rootPath"`
-	ElapsedMs         int64          `json:"elapsedMs"`
-	FilesScanned      int            `json:"filesScanned"`
-	SQLiteDBsScanned  int            `json:"sqliteDbsScanned"`
-	TotalExposures    int            `json:"totalExposures"`
-	UniqueKeys        int            `json:"uniqueKeys"`
-	DeletedOnlyKeys   int            `json:"deletedOnlyKeys"`
-	ByLayer           map[string]int `json:"byLayer"`
-	Keys              []KeySummary   `json:"keys"`
-	Exposures         []Exposure     `json:"exposures"`
-	VacuumPlan        []VacuumAction `json:"vacuumPlan"`
-	PermissiveRules   []string       `json:"permissiveRules,omitempty"`
+	GeneratedAt      string         `json:"generatedAt"`
+	RootPath         string         `json:"rootPath"`
+	RepoChecked      string         `json:"repoChecked,omitempty"`
+	RulesLoaded      int            `json:"rulesLoaded"`
+	ElapsedMs        int64          `json:"elapsedMs"`
+	FilesScanned     int            `json:"filesScanned"`
+	SQLiteDBsScanned int            `json:"sqliteDbsScanned"`
+	TotalExposures   int            `json:"totalExposures"`
+	UniqueKeys       int            `json:"uniqueKeys"`
+	DeletedOnlyKeys  int            `json:"deletedOnlyKeys"`
+	ByLayer          map[string]int `json:"byLayer"`
+	Keys             []KeySummary   `json:"keys"`
+	Exposures        []Exposure     `json:"exposures"`
+	VacuumPlan       []VacuumAction `json:"vacuumPlan"`
+	PermissiveRules  []string       `json:"permissiveRules,omitempty"`
 }
 
 // Match holds a single validated, non-placeholder secret finding (internal only; never serialized raw).
@@ -288,7 +293,45 @@ func fingerprintSecret(secret string) string {
 	return hex.EncodeToString(sum[:])[:12]
 }
 
-// ScanText scans text for high-confidence credentials without ever returning raw secret bytes.
+func shannonEntropy(s string) float64 {
+	if len(s) == 0 {
+		return 0
+	}
+	var counts [256]int
+	for i := 0; i < len(s); i++ {
+		counts[s[i]]++
+	}
+	n := float64(len(s))
+	var ent float64
+	for _, c := range counts {
+		if c == 0 {
+			continue
+		}
+		p := float64(c) / n
+		ent -= p * math.Log2(p)
+	}
+	return ent
+}
+
+func matchesAnyKeyword(lowText string, kws []string) bool {
+	if len(kws) == 0 {
+		return true
+	}
+	for _, kw := range kws {
+		if strings.Contains(lowText, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// TotalRuleCount returns the combined number of built-in AI-provider rules and RE2-compiled Gitleaks rules.
+func TotalRuleCount() int {
+	return len(DefaultRules) + len(CommunityRules)
+}
+
+// ScanText scans text using built-in 2026 AI-provider rules plus 218 keyword-prefiltered
+// Gitleaks (MIT) rules with Shannon entropy validation, without ever returning raw secret bytes.
 func ScanText(text string) []Match {
 	if len(text) < 16 {
 		return nil
@@ -320,7 +363,93 @@ func ScanText(text string) []Match {
 			})
 		}
 	}
+	lowText := strings.ToLower(text)
+	for _, rule := range CommunityRules {
+		if !matchesAnyKeyword(lowText, rule.Keywords) {
+			continue
+		}
+		locs := rule.Regex.FindAllStringSubmatch(text, -1)
+		for _, m := range locs {
+			idx := rule.SecretGroup
+			if idx >= len(m) {
+				idx = 0
+			}
+			sec := m[idx]
+			if len(sec) < 12 || isPlaceholder(sec) {
+				continue
+			}
+			if rule.Entropy > 0 && shannonEntropy(sec) < rule.Entropy {
+				continue
+			}
+			fp := fingerprintSecret(sec)
+			if seen[fp] {
+				continue
+			}
+			seen[fp] = true
+			out = append(out, Match{
+				Kind:        rule.Kind,
+				Severity:    rule.Severity,
+				Fingerprint: fp,
+				Mask:        maskSecret(sec, 8),
+				RotateURL:   rule.RotateURL,
+			})
+		}
+	}
 	return out
+}
+
+// CompareWithGitRepo checks whether secret fingerprints found in AI coding agent stores
+// still exist in HEAD or previously existed in git history (removed from git, surviving in agents).
+// Runs read-only git commands and never stores or prints raw secrets.
+func CompareWithGitRepo(rep *Report, repoDir string) error {
+	if repoDir == "" || rep == nil || len(rep.Keys) == 0 {
+		return nil
+	}
+	absRepo, err := filepath.Abs(repoDir)
+	if err == nil {
+		repoDir = absRepo
+	}
+	rep.RepoChecked = repoDir
+
+	headFPs := make(map[string]bool)
+	if out, err := exec.Command("git", "-C", repoDir, "grep", "-I", "-h", "-e", ".").Output(); err == nil {
+		for _, m := range ScanText(string(out)) {
+			headFPs[m.Fingerprint] = true
+		}
+	}
+
+	histFPs := make(map[string]bool)
+	if out, err := exec.Command("git", "-C", repoDir, "log", "-n", "200", "-p", "--no-color").Output(); err == nil {
+		// Cap scanning at 32 MiB of diff output to keep runtime predictable.
+		chunk := out
+		if len(chunk) > maxTextFileBytes {
+			chunk = chunk[:maxTextFileBytes]
+		}
+		sc := bufio.NewScanner(strings.NewReader(string(chunk)))
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			if len(line) == 0 || (line[0] != '+' && line[0] != '-') {
+				continue
+			}
+			for _, m := range ScanText(line) {
+				histFPs[m.Fingerprint] = true
+			}
+		}
+	}
+
+	for i := range rep.Keys {
+		fp := rep.Keys[i].Fingerprint
+		switch {
+		case headFPs[fp]:
+			rep.Keys[i].GitStatus = "STILL_IN_GIT_HEAD"
+		case histFPs[fp]:
+			rep.Keys[i].GitStatus = "REMOVED_FROM_GIT_BUT_IN_AGENT"
+		default:
+			rep.Keys[i].GitStatus = "AGENT_ONLY"
+		}
+	}
+	return nil
 }
 
 type targetItem struct {
@@ -348,6 +477,7 @@ func ScanRoot(root string) (*Report, error) {
 	rep := &Report{
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		RootPath:    root,
+		RulesLoaded: TotalRuleCount(),
 		ByLayer:     map[string]int{},
 		Keys:        []KeySummary{},
 		Exposures:   []Exposure{},

@@ -3,6 +3,7 @@ package leakcheck
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -58,6 +59,76 @@ func TestScanRootDetectsClaudeSettingsLocalAndNeverLeaksRawSecret(t *testing.T) 
 	rawJSON, _ := json.Marshal(rep)
 	if strings.Contains(string(rawJSON), secret) {
 		t.Fatal("CRITICAL: raw secret appeared in serialized JSON report!")
+	}
+}
+
+func TestCommunityGitleaksRulesLoadedAndFire(t *testing.T) {
+	if TotalRuleCount() < 200 {
+		t.Fatalf("expected >=200 total rules (built-in + Gitleaks MIT), got %d", TotalRuleCount())
+	}
+	// Databricks PAT (not in original 19 DefaultRules; covered by Gitleaks MIT rulepack).
+	dbx := "dapi" + "9f8e7d6c5b4a32109876543210fedcba"
+	matches := ScanText("DATABRICKS_TOKEN=" + dbx)
+	if len(matches) == 0 {
+		t.Fatalf("expected Gitleaks community rule to detect Databricks token, got 0 matches")
+	}
+}
+
+func TestCompareWithGitRepoClassifiesHistory(t *testing.T) {
+	home := t.TempDir()
+	repo := t.TempDir()
+
+	keyRemoved := "sk-ant-api03-R9mN2pQ5rS8tV1wX4yZ7aB0cD3eF6gH9"
+	keyInHead := "sk-proj-H4nB7vC2xZ5lK8jH1gF4dS7aP0oI3uY6"
+	keyAgentOnly := "ghp_A1x2C3v4B5n6M7a8S9d0F1g2H3j4K5l6Q7w8"
+
+	// Put all 3 keys into agent store
+	if err := os.WriteFile(filepath.Join(home, ".mcp.json"), []byte(keyRemoved+"\n"+keyInHead+"\n"+keyAgentOnly+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=t@example.com",
+			"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=t@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	run("init")
+	if err := os.WriteFile(filepath.Join(repo, "app.env"), []byte("A="+keyRemoved+"\nB="+keyInHead+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "app.env")
+	run("commit", "-m", "add keys")
+	// Remove keyRemoved in commit 2 (still in git history!)
+	if err := os.WriteFile(filepath.Join(repo, "app.env"), []byte("B="+keyInHead+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "app.env")
+	run("commit", "-m", "remove key A")
+
+	rep, err := ScanRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CompareWithGitRepo(rep, repo); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, k := range rep.Keys {
+		got[k.Fingerprint] = k.GitStatus
+	}
+	if got[fingerprintSecret(keyRemoved)] != "REMOVED_FROM_GIT_BUT_IN_AGENT" {
+		t.Fatalf("keyRemoved status mismatch: %v", got)
+	}
+	if got[fingerprintSecret(keyInHead)] != "STILL_IN_GIT_HEAD" {
+		t.Fatalf("keyInHead status mismatch: %v", got)
+	}
+	if got[fingerprintSecret(keyAgentOnly)] != "AGENT_ONLY" {
+		t.Fatalf("keyAgentOnly status mismatch: %v", got)
 	}
 }
 

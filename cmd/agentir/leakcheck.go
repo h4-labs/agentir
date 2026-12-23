@@ -13,6 +13,7 @@ import (
 func runLeakCheck(args []string) int {
 	fs := flag.NewFlagSet("leakcheck", flag.ContinueOnError)
 	root := fs.String("root", "", "User home or evidence root directory (default: current user home)")
+	repo := fs.String("repo", "", "Optional git repository path to correlate agent leaks against git HEAD/history")
 	format := fs.String("format", "text", "Output format: text, markdown, or json")
 	outPath := fs.String("out", "", "Optional output file path")
 	if err := fs.Parse(args); err != nil {
@@ -23,6 +24,9 @@ func runLeakCheck(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agentir leakcheck: %v\n", err)
 		return 1
+	}
+	if *repo != "" {
+		_ = leakcheck.CompareWithGitRepo(rep, *repo)
 	}
 
 	var rendered string
@@ -55,8 +59,11 @@ func runLeakCheck(args []string) int {
 
 func renderLeakCheckText(rep *leakcheck.Report) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "agentir %s leakcheck (offline, zero network, zero raw secrets printed)\n", version)
+	fmt.Fprintf(&b, "agentir %s leakcheck (offline, %d rules incl. Gitleaks MIT, zero raw secrets printed)\n", version, rep.RulesLoaded)
 	fmt.Fprintf(&b, "Root: %s\n", rep.RootPath)
+	if rep.RepoChecked != "" {
+		fmt.Fprintf(&b, "Git repo checked: %s\n", rep.RepoChecked)
+	}
 	fmt.Fprintf(&b, "Scanned: %d text files, %d SQLite DBs in %d ms\n", rep.FilesScanned, rep.SQLiteDBsScanned, rep.ElapsedMs)
 	fmt.Fprintf(&b, "Found: %d unique key(s) across %d exposure(s) (%d deleted/sidecar-only)\n",
 		rep.UniqueKeys, rep.TotalExposures, rep.DeletedOnlyKeys)
@@ -69,7 +76,11 @@ func renderLeakCheckText(rep *leakcheck.Report) string {
 	if len(rep.Keys) > 0 {
 		b.WriteString("\nEXPOSED KEYS (grouped by SHA-256 fingerprint):\n")
 		for _, k := range rep.Keys {
-			fmt.Fprintf(&b, "  [%s] %s  fp:%s  %s\n", k.Severity, k.Kind, k.Fingerprint, k.Mask)
+			gitTag := ""
+			if k.GitStatus != "" {
+				gitTag = "  git:" + k.GitStatus
+			}
+			fmt.Fprintf(&b, "  [%s] %s  fp:%s  %s%s\n", k.Severity, k.Kind, k.Fingerprint, k.Mask, gitTag)
 			fmt.Fprintf(&b, "    hits: %d  agents: %s\n", k.Count, strings.Join(k.Agents, ", "))
 			fmt.Fprintf(&b, "    layers: %s\n", strings.Join(k.Layers, ", "))
 			fmt.Fprintf(&b, "    rotate: %s\n", k.RotateURL)
