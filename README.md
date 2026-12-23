@@ -24,7 +24,7 @@ Run `python3 bench/leakcheck_vs_grep_bench.py --bin ./agentir`:
 | Placeholder fake key (`YOUR_API_KEY_EXAMPLE...`) | **FALSE POSITIVE** | **SKIPPED** | `-` |
 | Negative control (`secure_delete=ON + VACUUM`) | MISS | **MISS** | `-` |
 
-Measured runtime: **`4.8 ms`** (`agentir leakcheck`) vs **`42.2 ms`** (`grep -arEo`), **0 raw secrets printed**.
+Measured runtime (warm cache, single run): **`5.0 ms`** (`agentir leakcheck`) vs **`4.2 ms`** (`grep -arEo`), **0 raw secrets printed**.
 
 ## What `agentir` Also Does (DFIR & Incident Response)
 
