@@ -99,3 +99,7 @@ go build -o /tmp/agentir ./cmd/agentir && python3 bench/sqlite_survival_bench.py
 ```
 
 Measured on `v0.6.2` (8-scenario matrix, `linux/amd64`, Go 1.27.4): **100%** unique token recovery and **0 raw canary leaks** across `DELETE + secure_delete=OFF` (1 KiB / 4 KiB / 16 KiB / UTF-16LE / >6 KiB overflow), `WAL uncheckpointed`, and `Orphan -wal`; **0% (0/25)** on the `secure_delete=ON + VACUUM` negative control. On >6 KiB overflow payloads, `carvedDeletedCount` dropped from `58` to `32` (`15.7 ms`) after hardening `sqlitecarve` bounds checks.
+
+## Ecosystem
+
+`agentir leakcheck` JSON feeds directly into [`h4-labs/casegraph`](https://github.com/h4-labs/casegraph) (`casegraph auto`, [interactive demo](https://h4-labs.github.io/casegraph/workbench/)) for cross-tool secret correlation alongside `betterleaks`, `zizmor`, `mcp-diff`, `asar-census`, and `hayabusa`.
