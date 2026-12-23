@@ -222,21 +222,23 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 		}
 	}
 
-	// Main DB is 0-byte/truncated/corrupt -> carve directly from orphan -wal frames (UTF-8 and UTF-16LE) or -journal.
+	// Main DB is 0-byte/truncated/corrupt -> carve directly from orphan -wal frames (UTF-8, or UTF-16LE fallback only when UTF-8 yields nothing and frame bytes look UTF-16LE) or -journal.
 	liveText := make(map[string]bool)
 	if walSnap != nil && len(walSnap.AllFrames) > 0 {
-		for _, r := range carveHistoricalWALFrames(walSnap, 1, nil) {
+		utf8Rows := carveHistoricalWALFrames(walSnap, 1, nil)
+		for _, r := range utf8Rows {
 			if k := firstUsefulText(r.Values); k != "" {
 				liveText[k] = true
 			}
 			rows = append(rows, r)
 		}
-		// Fallback pass for UTF-16LE orphan WAL pages whose main DB header is missing.
-		for _, r := range carveHistoricalWALFrames(walSnap, 2, liveText) {
-			if k := firstUsefulText(r.Values); k != "" {
-				liveText[k] = true
+		if len(utf8Rows) == 0 && walLooksUTF16LE(walSnap.AllFrames) {
+			for _, r := range carveHistoricalWALFrames(walSnap, 2, liveText) {
+				if k := firstUsefulText(r.Values); k != "" {
+					liveText[k] = true
+				}
+				rows = append(rows, r)
 			}
-			rows = append(rows, r)
 		}
 	}
 	fallbackPg := 4096
@@ -248,6 +250,31 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 		return rows, walSnap, nil
 	}
 	return rows, walSnap, ErrEmptyDB
+}
+
+// walLooksUTF16LE checks whether orphan WAL frames contain meaningful runs of
+// ASCII-range UTF-16LE pairs (printable byte followed by 0x00), preventing UTF-8
+// frames from being re-decoded into bogus CJK/bidi runes when the main DB header is gone.
+func walLooksUTF16LE(frames []WALFrame) bool {
+	pairs := 0
+	for _, wf := range frames {
+		run := 0
+		for i := 0; i+1 < len(wf.Data); i += 2 {
+			if wf.Data[i] >= 0x20 && wf.Data[i] <= 0x7e && wf.Data[i+1] == 0x00 {
+				run++
+				if run >= 6 {
+					pairs++
+					if pairs >= 2 {
+						return true
+					}
+					run = 0
+				}
+			} else {
+				run = 0
+			}
+		}
+	}
+	return false
 }
 
 func carveHistoricalWALFrames(walSnap *WALSnapshot, encoding uint32, skipTexts map[string]bool) []RowRecord {

@@ -78,3 +78,20 @@ func TestReadWALVerifiesSaltChecksumAndCommit(t *testing.T) {
 		})
 	}
 }
+
+func TestOrphanWALUTF8DoesNotTriggerUTF16LEGarbage(t *testing.T) {
+	utf8Page := make([]byte, 512)
+	copy(utf8Page, `{"type":1,"text":"synthetic plain ascii payload inside orphan wal"}`)
+	if walLooksUTF16LE([]WALFrame{{Data: utf8Page}}) {
+		t.Fatal("plain ASCII UTF-8 page must not be classified as UTF-16LE")
+	}
+	u16Page := make([]byte, 512)
+	s := "synthetic utf16le payload"
+	for i := 0; i < len(s); i++ {
+		u16Page[i*2] = s[i]
+		u16Page[i*2+1] = 0
+	}
+	if !walLooksUTF16LE([]WALFrame{{Data: u16Page}}) {
+		t.Fatal("UTF-16LE ASCII page should be classified as UTF-16LE")
+	}
+}
