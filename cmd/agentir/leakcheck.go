@@ -14,7 +14,7 @@ func runLeakCheck(args []string) int {
 	fs := flag.NewFlagSet("leakcheck", flag.ContinueOnError)
 	root := fs.String("root", "", "User home or evidence root directory (default: current user home)")
 	repo := fs.String("repo", "", "Optional git repository path to correlate agent leaks against git HEAD/history")
-	format := fs.String("format", "text", "Output format: text, markdown, or json")
+	format := fs.String("format", "text", "Output format: text, markdown, json, or sarif")
 	outPath := fs.String("out", "", "Optional output file path")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -38,6 +38,13 @@ func runLeakCheck(args []string) int {
 			return 1
 		}
 		rendered = string(b) + "\n"
+	case "sarif":
+		b, err := rep.ToSARIF(version)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentir leakcheck: encode sarif: %v\n", err)
+			return 1
+		}
+		rendered = string(b)
 	case "markdown", "md":
 		rendered = renderLeakCheckMarkdown(rep)
 	default:
