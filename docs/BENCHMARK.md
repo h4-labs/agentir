@@ -51,6 +51,19 @@ python3 bench/sqlite_survival_bench.py --bin /tmp/agentir
 | DELETE + overflow payload (>6 KiB/row) | 15 | 15 (100%) | 58 | 30 | NO | 19.9 ms |
 | secure_delete=ON + VACUUM (negative control) | 25 | 0 (0%) | 0 | 0 | NO | 4.0 ms |
 
+### After `v0.6.2` (2026-12-23, bounds/allocation hardening + 4.68M fuzz execs)
+
+| Scenario | Seeded | Unique Tokens Recovered | `carvedDeletedCount` | Redacted | Raw Canary Leaked | Latency |
+|---|---:|---:|---:|---:|---|---:|
+| DELETE + secure_delete=OFF (4 KiB UTF-8) | 50 | 50 (100%) | 50 | 50 | NO | 6.0 ms |
+| WAL uncheckpointed (4 KiB UTF-8) | 50 | 50 (100%) | 56 | 51 | NO | 5.7 ms |
+| Orphan -wal (0-byte main DB) | 50 | 50 (100%) | 56 | 51 | NO | 5.8 ms |
+| DELETE + secure_delete=OFF (1 KiB pages) | 25 | 25 (100%) | 25 | 24 | NO | 5.2 ms |
+| DELETE + secure_delete=OFF (16 KiB pages) | 50 | 50 (100%) | 50 | 50 | NO | 5.4 ms |
+| DELETE + secure_delete=OFF (UTF-16LE) | 25 | 25 (100%) | 25 | 25 | NO | 4.7 ms |
+| DELETE + overflow payload (>6 KiB/row) | 15 | 15 (100%) | 32 | 15 | NO | 15.7 ms |
+| secure_delete=ON + VACUUM (negative control) | 25 | 0 (0%) | 0 | 0 | NO | 4.3 ms |
+
 ## Root Causes Fixed by This Benchmark
 
 1. **False-positive varint alignment swallowing deleted cells (`internal/sqlitecarve/btree.go`):** A loose record-header scan matched ASCII/padding bytes inside unallocated leaf space, advancing `end` across subsequent deleted rows and splitting a secret token across bogus columns. Added a strict first-pass SQLite leaf-cell invariant (`payload_len == hdrLen + dataBytes`), a zero-padding blob filter for the fallback pass, and multi-run extraction in `carveFreeblockTextFallback`.

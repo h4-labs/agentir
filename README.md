@@ -77,4 +77,4 @@ go test -race -cover -count=1 ./...
 go build -o /tmp/agentir ./cmd/agentir && python3 bench/sqlite_survival_bench.py --bin /tmp/agentir
 ```
 
-Measured on `v0.6.0` (25 synthetic rows per DB, 1 API-key canary per row): **100% (25/25)** recovered and **100% redacted** across `DELETE + secure_delete=OFF` (`5.0 ms`), `WAL uncheckpointed` (`4.9 ms`), and `Orphan -wal` (`4.8 ms`); **0% (0/25)** on the `secure_delete=ON + VACUUM` negative control.
+Measured on `v0.6.2` (8-scenario matrix, `linux/amd64`, Go 1.27.4): **100%** unique token recovery and **0 raw canary leaks** across `DELETE + secure_delete=OFF` (1 KiB / 4 KiB / 16 KiB / UTF-16LE / >6 KiB overflow), `WAL uncheckpointed`, and `Orphan -wal`; **0% (0/25)** on the `secure_delete=ON + VACUUM` negative control. On >6 KiB overflow payloads, `carvedDeletedCount` dropped from `58` to `32` (`15.7 ms`) after hardening `sqlitecarve` bounds checks.
