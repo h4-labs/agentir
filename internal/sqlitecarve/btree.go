@@ -59,7 +59,7 @@ func CarvePageRecordsWithEncoding(page []byte, pageNo uint32, source string, sta
 				break
 			}
 			sz, szOK := serialTypeSize(st)
-			if !szOK {
+			if !szOK || sz > int(payloadLen)-dataBytes {
 				valid = false
 				break
 			}
@@ -120,7 +120,7 @@ func CarvePageRecordsWithEncoding(page []byte, pageNo uint32, source string, sta
 				break
 			}
 			sz, szOK := serialTypeSize(st)
-			if !szOK {
+			if !szOK || sz > len(page)-dataBytes {
 				valid = false
 				break
 			}
@@ -246,9 +246,6 @@ func carveFreeblockTextFallback(body []byte, pageNo uint32, source string, encod
 		flush()
 		return out
 	}
-	if text == "" {
-		return nil
-	}
 	return []RowRecord{{
 		Page:    pageNo,
 		Deleted: true,
@@ -312,7 +309,11 @@ func assembleLeafPayload(r io.ReaderAt, fileSize int64, hdr DBHeader, page []byt
 	if off2+localLen > len(page) {
 		return 0, nil, false
 	}
-	payload := make([]byte, 0, totalLen)
+	initCap := localLen
+	if hasOverflow && int(totalLen) > localLen && int(totalLen) <= localLen+64*1024 {
+		initCap = int(totalLen)
+	}
+	payload := make([]byte, 0, initCap)
 	payload = append(payload, page[off2:off2+localLen]...)
 
 	if hasOverflow && off2+localLen+4 <= len(page) {

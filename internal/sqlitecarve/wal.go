@@ -3,6 +3,7 @@ package sqlitecarve
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"os"
 )
 
@@ -93,11 +94,11 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 			masterRows := readTableBTree(f, st.Size(), hdr, 1, "sqlite_master", walPages, make(map[uint32]bool), false)
 			tableRoots := make(map[string]uint32)
 			for _, mr := range masterRows {
-				if len(mr.Values) >= 4 && mr.Values[0].String() == "table" {
+				if len(mr.Values) >= 4 && mr.Values[0].String() == "table" && mr.Values[3].Kind == "int" {
 					tName := mr.Values[1].String()
-					tRoot := uint32(mr.Values[3].Int64)
-					if tName != "" && tRoot > 0 {
-						tableRoots[tName] = tRoot
+					rootVal := mr.Values[3].Int64
+					if tName != "" && rootVal > 0 && rootVal <= math.MaxUint32 {
+						tableRoots[tName] = uint32(rootVal)
 					}
 				}
 			}
