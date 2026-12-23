@@ -16,17 +16,43 @@ const (
 type WALSnapshot struct {
 	PageSize   int
 	FrameCount int
-	Pages      map[uint32][]byte // latest WAL frame per page number
+	Salt1      uint32
+	Salt2      uint32
+	ValidHdr   bool
+	Pages      map[uint32][]byte // latest committed, salt+checksum-valid WAL frame per page number
 	AllFrames  []WALFrame
 }
 
 type WALFrame struct {
 	PageNo     uint32
 	CommitSize uint32
+	SaltValid  bool
+	CksumValid bool
+	Committed  bool
 	Data       []byte
 }
 
+// walChecksum implements SQLite3's running cumulative WAL checksum (fileformat2.html#walformat).
+func walChecksum(buf []byte, s1, s2 uint32, littleEndian bool) (uint32, uint32) {
+	for i := 0; i+8 <= len(buf); i += 8 {
+		var w0, w1 uint32
+		if littleEndian {
+			w0 = binary.LittleEndian.Uint32(buf[i : i+4])
+			w1 = binary.LittleEndian.Uint32(buf[i+4 : i+8])
+		} else {
+			w0 = binary.BigEndian.Uint32(buf[i : i+4])
+			w1 = binary.BigEndian.Uint32(buf[i+4 : i+8])
+		}
+		s1 += w0 + s2
+		s2 += w1 + s1
+	}
+	return s1, s2
+}
+
 // ReadWAL parses an entire SQLite3 -wal sidecar read-only without needing the main DB file.
+// Only frames that match the current WAL header salts, pass the cumulative checksum chain,
+// and close a transaction (commitSz > 0) are placed into snap.Pages for live B-tree overlay;
+// stale-salt, checksum-failed, and uncommitted frames remain in AllFrames for historical carving.
 func ReadWAL(walPath string) (*WALSnapshot, error) {
 	b, err := readBoundedFile(walPath, maxSidecarBytes)
 	if err != nil {
@@ -39,39 +65,101 @@ func ReadWAL(walPath string) (*WALSnapshot, error) {
 	if magic != walMagicLE && magic != walMagicBE {
 		return nil, fmt.Errorf("sqlitecarve: invalid WAL magic 0x%x", magic)
 	}
+	littleEndian := magic == walMagicLE
 	pageSize := int(binary.BigEndian.Uint32(b[8:12]))
 	if pageSize < 512 || pageSize > 65536 || (pageSize&(pageSize-1)) != 0 {
 		return nil, fmt.Errorf("sqlitecarve: invalid WAL page size %d", pageSize)
 	}
 
+	hdrSalt1 := binary.BigEndian.Uint32(b[16:20])
+	hdrSalt2 := binary.BigEndian.Uint32(b[20:24])
+	hdrCk1 := binary.BigEndian.Uint32(b[24:28])
+	hdrCk2 := binary.BigEndian.Uint32(b[28:32])
+	calcS1, calcS2 := walChecksum(b[0:24], 0, 0, littleEndian)
+	validHdr := (calcS1 == hdrCk1 && calcS2 == hdrCk2)
+
 	snap := &WALSnapshot{
 		PageSize: pageSize,
+		Salt1:    hdrSalt1,
+		Salt2:    hdrSalt2,
+		ValidHdr: validHdr,
 		Pages:    make(map[uint32][]byte),
 	}
+
 	stride := 24 + pageSize
 	off := 32
+	s1, s2 := hdrCk1, hdrCk2
+	chainAlive := validHdr
+	var pending []int
+	pendingPages := make(map[uint32][]byte)
+
 	for off+stride <= len(b) {
 		pgNo := binary.BigEndian.Uint32(b[off : off+4])
 		commitSz := binary.BigEndian.Uint32(b[off+4 : off+8])
+		fSalt1 := binary.BigEndian.Uint32(b[off+8 : off+12])
+		fSalt2 := binary.BigEndian.Uint32(b[off+12 : off+16])
+		fCk1 := binary.BigEndian.Uint32(b[off+16 : off+20])
+		fCk2 := binary.BigEndian.Uint32(b[off+20 : off+24])
+
 		pgData := make([]byte, pageSize)
 		copy(pgData, b[off+24:off+stride])
 
+		saltValid := (fSalt1 == hdrSalt1 && fSalt2 == hdrSalt2)
+		ckValid := false
+		if chainAlive && saltValid {
+			ns1, ns2 := walChecksum(b[off:off+8], s1, s2, littleEndian)
+			ns1, ns2 = walChecksum(pgData, ns1, ns2, littleEndian)
+			if ns1 == fCk1 && ns2 == fCk2 {
+				ckValid = true
+				s1, s2 = ns1, ns2
+			} else {
+				chainAlive = false
+			}
+		} else if !saltValid {
+			chainAlive = false
+		}
+
+		idx := len(snap.AllFrames)
 		snap.FrameCount++
-		snap.Pages[pgNo] = pgData
 		snap.AllFrames = append(snap.AllFrames, WALFrame{
 			PageNo:     pgNo,
 			CommitSize: commitSz,
+			SaltValid:  saltValid,
+			CksumValid: ckValid,
 			Data:       pgData,
 		})
+
+		if chainAlive && saltValid && ckValid && pgNo > 0 {
+			pending = append(pending, idx)
+			pendingPages[pgNo] = pgData
+			if commitSz > 0 {
+				for _, pi := range pending {
+					snap.AllFrames[pi].Committed = true
+				}
+				for k, v := range pendingPages {
+					if k <= commitSz {
+						snap.Pages[k] = v
+					}
+				}
+				for k := range snap.Pages {
+					if k > commitSz {
+						delete(snap.Pages, k)
+					}
+				}
+				pending = pending[:0]
+				clear(pendingPages)
+			}
+		}
 		off += stride
 	}
 	return snap, nil
 }
 
 // ExtractAndCarve performs full read-only forensic extraction on dbPath + optional "<dbPath>-wal":
-//   - If main dbPath is intact, resolves sqlite_master and reads live B-tree rows overlaid with -wal pages.
+//   - If main dbPath is intact, resolves sqlite_master and reads live B-tree rows overlaid with valid committed -wal pages.
 //   - Carves unallocated B-tree leaf gaps and freelist pages for deleted records.
-//   - If main dbPath is 0-byte / truncated / corrupted, falls back to carving orphan -wal frames directly.
+//   - Walks all WAL frames (including stale-salt, uncommitted, and overwritten frames) as wal_history.
+//   - If main dbPath is 0-byte / truncated / corrupted, falls back to carving orphan -wal frames (UTF-8 and UTF-16LE).
 func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSnapshot, error) {
 	walSnap, _ := ReadWAL(dbPath + "-wal")
 	var walPages map[uint32][]byte
@@ -113,9 +201,7 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 				}
 				rows = append(rows, readTableBTree(f, st.Size(), hdr, rootPg, tName, walPages, make(map[uint32]bool), true)...)
 			}
-			// Carve SQLite freelist for deleted pages/records.
 			rows = append(rows, CarveFreelist(f, st.Size(), hdr, walPages)...)
-			// Walk all historical WAL frames to surface deleted/overwritten commits absent from latest state.
 			liveText := make(map[string]bool)
 			for _, r := range rows {
 				if k := firstUsefulText(r.Values); k != "" {
@@ -136,10 +222,17 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 		}
 	}
 
-	// Main DB is 0-byte/truncated/corrupt -> carve directly from orphan -wal frames or orphan -journal!
+	// Main DB is 0-byte/truncated/corrupt -> carve directly from orphan -wal frames (UTF-8 and UTF-16LE) or -journal.
 	liveText := make(map[string]bool)
 	if walSnap != nil && len(walSnap.AllFrames) > 0 {
 		for _, r := range carveHistoricalWALFrames(walSnap, 1, nil) {
+			if k := firstUsefulText(r.Values); k != "" {
+				liveText[k] = true
+			}
+			rows = append(rows, r)
+		}
+		// Fallback pass for UTF-16LE orphan WAL pages whose main DB header is missing.
+		for _, r := range carveHistoricalWALFrames(walSnap, 2, liveText) {
 			if k := firstUsefulText(r.Values); k != "" {
 				liveText[k] = true
 			}

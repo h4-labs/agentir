@@ -5,8 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -23,16 +23,16 @@ const maxTextFileBytes = 32 << 20 // 32 MiB cap per text log/config
 
 // StorageLayer labels where an exposure survived on disk.
 const (
-	LayerLiveText            = "LIVE_TEXT"
-	LayerAllowedForeverRule  = "ALLOWED_FOREVER_RULE"
-	LayerLiveSQLite          = "LIVE_SQLITE"
-	LayerDeletedFreeblock    = "DELETED_SQLITE_FREEBLOCK"
-	LayerDeletedUnallocated  = "DELETED_SQLITE_UNALLOCATED"
-	LayerDeletedFreelist     = "DELETED_SQLITE_FREELIST"
-	LayerDeletedWALHistory   = "DELETED_WAL_HISTORY"
-	LayerOrphanWAL           = "ORPHAN_WAL"
-	LayerRollbackJournal     = "ROLLBACK_JOURNAL"
-	LayerDeletedRow          = "DELETED_SQLITE_ROW"
+	LayerLiveText           = "LIVE_TEXT"
+	LayerAllowedForeverRule = "ALLOWED_FOREVER_RULE"
+	LayerLiveSQLite         = "LIVE_SQLITE"
+	LayerDeletedFreeblock   = "DELETED_SQLITE_FREEBLOCK"
+	LayerDeletedUnallocated = "DELETED_SQLITE_UNALLOCATED"
+	LayerDeletedFreelist    = "DELETED_SQLITE_FREELIST"
+	LayerDeletedWALHistory  = "DELETED_WAL_HISTORY"
+	LayerOrphanWAL          = "ORPHAN_WAL"
+	LayerRollbackJournal    = "ROLLBACK_JOURNAL"
+	LayerDeletedRow         = "DELETED_SQLITE_ROW"
 )
 
 // SecretRule defines one high-precision credential detector and its rotation page.
@@ -400,42 +400,72 @@ func ScanText(text string) []Match {
 
 // CompareWithGitRepo checks whether secret fingerprints found in AI coding agent stores
 // still exist in HEAD or previously existed in git history (removed from git, surviving in agents).
-// Runs read-only git commands and never stores or prints raw secrets.
+// Runs read-only git commands, streams log diffs without unbounded buffering, and never stores raw secrets.
 func CompareWithGitRepo(rep *Report, repoDir string) error {
-	if repoDir == "" || rep == nil || len(rep.Keys) == 0 {
+	if repoDir == "" || rep == nil {
 		return nil
 	}
 	absRepo, err := filepath.Abs(repoDir)
 	if err == nil {
 		repoDir = absRepo
 	}
+	if _, err := os.Stat(repoDir); err != nil {
+		return fmt.Errorf("git repo path: %w", err)
+	}
+	if err := exec.Command("git", "-C", repoDir, "rev-parse", "--git-dir").Run(); err != nil {
+		return fmt.Errorf("%s is not a valid git repository: %w", repoDir, err)
+	}
 	rep.RepoChecked = repoDir
+	if len(rep.Keys) == 0 {
+		return nil
+	}
 
 	headFPs := make(map[string]bool)
-	if out, err := exec.Command("git", "-C", repoDir, "grep", "-I", "-h", "-e", ".").Output(); err == nil {
-		for _, m := range ScanText(string(out)) {
+	grepCmd := exec.Command("git", "-C", repoDir, "grep", "-I", "-h", "-e", ".")
+	grepOut, err := grepCmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("git grep pipe: %w", err)
+	}
+	if err := grepCmd.Start(); err != nil {
+		return fmt.Errorf("git grep start: %w", err)
+	}
+	gsc := bufio.NewScanner(grepOut)
+	gsc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for gsc.Scan() {
+		for _, m := range ScanText(gsc.Text()) {
 			headFPs[m.Fingerprint] = true
+		}
+	}
+	if gerr := grepCmd.Wait(); gerr != nil {
+		var ee *exec.ExitError
+		// git grep exits 1 when there are zero matches (e.g. empty repo).
+		if !errors.As(gerr, &ee) || ee.ExitCode() != 1 {
+			return fmt.Errorf("git grep: %w", gerr)
 		}
 	}
 
 	histFPs := make(map[string]bool)
-	if out, err := exec.Command("git", "-C", repoDir, "log", "-n", "200", "-p", "--no-color").Output(); err == nil {
-		// Cap scanning at 32 MiB of diff output to keep runtime predictable.
-		chunk := out
-		if len(chunk) > maxTextFileBytes {
-			chunk = chunk[:maxTextFileBytes]
+	logCmd := exec.Command("git", "-C", repoDir, "log", "-n", "500", "-p", "--no-color")
+	logOut, err := logCmd.StdoutPipe()
+	if err != nil {
+		return fmt.Errorf("git log pipe: %w", err)
+	}
+	if err := logCmd.Start(); err != nil {
+		return fmt.Errorf("git log start: %w", err)
+	}
+	sc := bufio.NewScanner(logOut)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		if len(line) == 0 || (line[0] != '+' && line[0] != '-') {
+			continue
 		}
-		sc := bufio.NewScanner(strings.NewReader(string(chunk)))
-		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			if len(line) == 0 || (line[0] != '+' && line[0] != '-') {
-				continue
-			}
-			for _, m := range ScanText(line) {
-				histFPs[m.Fingerprint] = true
-			}
+		for _, m := range ScanText(line) {
+			histFPs[m.Fingerprint] = true
 		}
+	}
+	if lerr := logCmd.Wait(); lerr != nil {
+		return fmt.Errorf("git log: %w", lerr)
 	}
 
 	for i := range rep.Keys {
@@ -498,8 +528,11 @@ func ScanRoot(root string) (*Report, error) {
 
 	for _, it := range items {
 		if it.isDB {
+			rows, walSnap, cerr := sqlitecarve.ExtractAndCarve(it.path, nil)
+			if cerr != nil && !errors.Is(cerr, sqlitecarve.ErrEmptyDB) {
+				continue
+			}
 			rep.SQLiteDBsScanned++
-			rows, walSnap, _ := sqlitecarve.ExtractAndCarve(it.path, nil)
 			dbDirty := false
 			hasSidecar := walSnap != nil && len(walSnap.AllFrames) > 0
 			if _, err := os.Stat(it.path + "-journal"); err == nil {
@@ -623,23 +656,8 @@ func scanTextFile(agent, path string, add func(Exposure)) {
 		return
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err == nil && st.Size() > maxTextFileBytes {
-		// Read bounded prefix only rather than exhausting RAM on multi-GB logs.
-		b, _ := io.ReadAll(io.LimitReader(f, maxTextFileBytes))
-		for _, m := range ScanText(string(b)) {
-			add(Exposure{
-				Kind:        m.Kind,
-				Severity:    m.Severity,
-				Fingerprint: m.Fingerprint,
-				Mask:        m.Mask,
-				RotateURL:   m.RotateURL,
-				Agent:       agent,
-				Layer:       LayerLiveText,
-				SourceFile:  path,
-			})
-		}
-		return
-	}
+	// Stream line-by-line regardless of file size so secrets appended to the tail
+	// of >32 MiB JSONL transcripts are never truncated out.
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
 	for sc.Scan() {
@@ -664,6 +682,7 @@ func scanClaudeSettingsLocal(agent, path string, rep *Report, add func(Exposure)
 	if err != nil || len(b) == 0 {
 		return
 	}
+	allowFPs := make(map[string]bool)
 	var cfg struct {
 		Permissions struct {
 			Allow []string `json:"allow"`
@@ -673,6 +692,7 @@ func scanClaudeSettingsLocal(agent, path string, rep *Report, add func(Exposure)
 		for _, rule := range cfg.Permissions.Allow {
 			matches := ScanText(rule)
 			for _, m := range matches {
+				allowFPs[m.Fingerprint] = true
 				add(Exposure{
 					Kind:        m.Kind,
 					Severity:    m.Severity,
@@ -698,8 +718,11 @@ func scanClaudeSettingsLocal(agent, path string, rep *Report, add func(Exposure)
 			}
 		}
 	}
-	// Also scan the full file outside permissions.allow (e.g. env overrides).
+	// Also scan fields outside permissions.allow without double-counting allow-rule hits.
 	for _, m := range ScanText(string(b)) {
+		if allowFPs[m.Fingerprint] {
+			continue
+		}
 		add(Exposure{
 			Kind:        m.Kind,
 			Severity:    m.Severity,
@@ -831,6 +854,7 @@ func discoverTargets(root string) []targetItem {
 	}
 	addGlob("cursor", filepath.Join(root, ".cursor", "chats", "*", "*", "store.db"), true)
 	addGlob("cursor", filepath.Join(root, ".cursor", "chats", "*", "*", "store.db-wal"), true)
+	addGlob("cursor", filepath.Join(root, ".cursor", "chats", "*", "*", "store.db-journal"), true)
 	add("cursor", filepath.Join(root, ".cursor", "mcp.json"), false)
 	add("cursor", filepath.Join(root, ".cursor", "hooks.json"), false)
 
@@ -876,6 +900,7 @@ func discoverTargets(root string) []targetItem {
 		filepath.Join(root, "AppData", "Roaming", "Code", "User", "globalStorage"),
 		filepath.Join(root, "Library", "Application Support", "Code", "User", "globalStorage"),
 		filepath.Join(root, ".config", "Cursor", "User", "globalStorage"),
+		filepath.Join(root, "Library", "Application Support", "Cursor", "User", "globalStorage"),
 		filepath.Join(root, "AppData", "Roaming", "Cursor", "User", "globalStorage"),
 	} {
 		addGlob("cline", filepath.Join(ide, "saoudrizwan.claude-dev", "tasks", "*", "*.json"), false)
@@ -901,7 +926,25 @@ func discoverTargets(root string) []targetItem {
 	add("continue", filepath.Join(root, ".continue", "config.json"), false)
 	add("continue", filepath.Join(root, ".continue", "config.yaml"), false)
 	addGlob("amp", filepath.Join(root, ".config", "amp", "*.json"), false)
+	addGlob("aider", filepath.Join(root, ".aider*.history*"), false)
+	add("aider", filepath.Join(root, ".aider.conf.yml"), false)
+	for _, zdir := range []string{
+		filepath.Join(root, ".config", "zed"),
+		filepath.Join(root, ".local", "share", "zed"),
+		filepath.Join(root, "Library", "Application Support", "Zed"),
+		filepath.Join(root, "AppData", "Roaming", "Zed"),
+	} {
+		addGlob("zed", filepath.Join(zdir, "*.json"), false)
+		addGlob("zed", filepath.Join(zdir, "db", "*", "*.sqlite"), true)
+	}
 	addGlob("windsurf", filepath.Join(root, ".codeium", "windsurf", "mcp_config.json"), false)
+	for _, wsDB := range []string{
+		filepath.Join(root, ".config", "Windsurf", "User", "globalStorage", "state.vscdb"),
+		filepath.Join(root, "Library", "Application Support", "Windsurf", "User", "globalStorage", "state.vscdb"),
+		filepath.Join(root, "AppData", "Roaming", "Windsurf", "User", "globalStorage", "state.vscdb"),
+	} {
+		add("windsurf", wsDB, true)
+	}
 	addGlob("openclaw", filepath.Join(root, ".openclaw", "*.sqlite"), true)
 	addGlob("openclaw", filepath.Join(root, ".openclaw", "memory", "*.sqlite"), true)
 

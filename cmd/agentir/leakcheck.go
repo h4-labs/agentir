@@ -23,10 +23,13 @@ func runLeakCheck(args []string) int {
 	rep, err := leakcheck.ScanRoot(*root)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agentir leakcheck: %v\n", err)
-		return 1
+		return 3
 	}
 	if *repo != "" {
-		_ = leakcheck.CompareWithGitRepo(rep, *repo)
+		if err := leakcheck.CompareWithGitRepo(rep, *repo); err != nil {
+			fmt.Fprintf(os.Stderr, "agentir leakcheck: --repo: %v\n", err)
+			return 3
+		}
 	}
 
 	var rendered string
@@ -35,14 +38,14 @@ func runLeakCheck(args []string) int {
 		b, err := json.MarshalIndent(rep, "", "  ")
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agentir leakcheck: encode json: %v\n", err)
-			return 1
+			return 3
 		}
 		rendered = string(b) + "\n"
 	case "sarif":
 		b, err := rep.ToSARIF(version)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agentir leakcheck: encode sarif: %v\n", err)
-			return 1
+			return 3
 		}
 		rendered = string(b)
 	case "markdown", "md":
@@ -54,7 +57,7 @@ func runLeakCheck(args []string) int {
 	if *outPath != "" {
 		if err := os.WriteFile(*outPath, []byte(rendered), 0600); err != nil {
 			fmt.Fprintf(os.Stderr, "agentir leakcheck: write output: %v\n", err)
-			return 1
+			return 3
 		}
 	}
 	fmt.Print(rendered)
