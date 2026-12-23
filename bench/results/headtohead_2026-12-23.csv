@@ -1,0 +1,5 @@
+tool,runs,median_ms,p95_ms,true_positives,false_positives,raw_secret_printed,claude_allow,cursor_del_utf8,cursor_del_utf16,codex_orphan_wal,opencode_persist_j,placeholder,vacuumed_ctrl
+agentir,10,14.03,15.01,5,0,False,True,True,True,True,True,False,False
+grep -arEo,10,3.02,3.58,4,1,True,True,True,False,True,True,True,False
+rg -a --no-ignore -uu,10,10.82,12.88,4,1,True,True,True,False,True,True,True,False
+sqlite3 .dump (live rows),10,25.02,26.09,0,0,False,False,False,False,False,False,False,False

@@ -64,10 +64,50 @@ python3 bench/sqlite_survival_bench.py --bin /tmp/agentir
 | DELETE + overflow payload (>6 KiB/row) | 15 | 15 (100%) | 32 | 15 | NO | 15.7 ms |
 | secure_delete=ON + VACUUM (negative control) | 25 | 0 (0%) | 0 | 0 | NO | 4.3 ms |
 
+### Extended 15-Scenario Pragma Matrix (2026-12-23, SQLite `3.54.1`, `linux/amd64` WSL1)
+
+Raw output: [`bench/results/sqlite_survival_2026-12-23.json`](../bench/results/sqlite_survival_2026-12-23.json).
+
+| Scenario | Seeded | Unique Tokens Recovered | `carvedDeletedCount` | Redacted | Raw Canary Leaked | Latency |
+|---|---:|---:|---:|---:|---|---:|
+| DELETE + secure_delete=OFF (4 KiB UTF-8) | 50 | 50 (100%) | 50 | 50 | NO | 14.8 ms |
+| WAL uncheckpointed (4 KiB UTF-8) | 50 | 50 (100%) | 56 | 51 | NO | 14.5 ms |
+| Orphan -wal (0-byte main DB) | 50 | 50 (100%) | 56 | 51 | NO | 15.9 ms |
+| `PERSIST` journal + `secure_delete=OFF` (4 KiB) | 25 | 25 (100%) | 30 | 25 | NO | 14.0 ms |
+| `PERSIST` journal + `secure_delete=ON` (4 KiB) | 25 | 25 (100%) | 30 | 25 | NO | 16.0 ms |
+| `TRUNCATE` journal + `secure_delete=OFF` (4 KiB) | 25 | 25 (100%) | 25 | 25 | NO | 14.4 ms |
+| `MEMORY` journal + `secure_delete=OFF` (4 KiB) | 25 | 25 (100%) | 25 | 25 | NO | 14.9 ms |
+| `auto_vacuum=FULL` + DELETE (4 KiB) | 25 | 25 (100%) | 25 | 25 | NO | 14.6 ms |
+| `auto_vacuum=INCREMENTAL` + pragma (4 KiB) | 25 | 25 (100%) | 25 | 25 | NO | 14.5 ms |
+| `secure_delete=FAST` + DELETE (4 KiB) | 25 | 0 (0%) | 0 | 0 | NO | 13.3 ms |
+| DELETE + secure_delete=OFF (1 KiB pages) | 25 | 25 (100%) | 25 | 24 | NO | 14.7 ms |
+| DELETE + secure_delete=OFF (16 KiB pages) | 50 | 50 (100%) | 50 | 50 | NO | 15.3 ms |
+| DELETE + secure_delete=OFF (UTF-16LE) | 25 | 25 (100%) | 25 | 25 | NO | 14.0 ms |
+| DELETE + overflow payload (>6 KiB/row) | 15 | 15 (100%) | 32 | 15 | NO | 24.0 ms |
+| `secure_delete=ON` + `VACUUM` (negative control) | 25 | 0 (0%) | 0 | 0 | NO | 13.9 ms |
+
+*Notes:* `PERSIST` journal + `secure_delete=ON` still recovered `25/25` because SQLite zeroes the main database page only after copying the pre-image into the retained `-journal` file. In `auto_vacuum=FULL` / `INCREMENTAL`, the 25 synthetic rows fit inside the table root leaf page, which `DELETE FROM` empties rather than truncating. `secure_delete=FAST` zero-filled deleted leaf payloads and returned `0/25` as expected.
+
+## 10-Run Head-to-Head (`agentir leakcheck` vs `grep`, `rg`, `betterleaks`, `sqlite3`)
+
+Raw data: [`headtohead_2026-12-23.json`](../bench/results/headtohead_2026-12-23.json) (`linux/amd64` WSL1), [`headtohead_win_2026-12-23.json`](../bench/results/headtohead_win_2026-12-23.json) (`windows/amd64` native for `betterleaks 2.0.3`), plus CSVs. Reproduce with `python3 bench/headtohead_bench.py --bin ./agentir --runs 10`.
+
+| Tool | OS | Median | p95 | TP (of 5) | FP (of 2) | Raw Secret Printed | `cursor_del_utf8` | `cursor_del_utf16` | `codex_orphan_wal` | `opencode_persist_j` |
+|---|---|---:|---:|---:|---:|---|---|---|---|---|
+| `agentir leakcheck` | `linux/amd64` | 14.0 ms | 15.0 ms | **5/5** | **0/2** | **NO** | HIT | **HIT** | HIT | HIT |
+| `grep -arEo` (6 regexes) | `linux/amd64` | 3.0 ms | 3.6 ms | 4/5 | 1/2 | YES | HIT | MISS | HIT | HIT |
+| `rg -a --no-ignore -uu` (6 regexes) | `linux/amd64` | 10.8 ms | 12.9 ms | 4/5 | 1/2 | YES | HIT | MISS | HIT | HIT |
+| `sqlite3 .dump` (live rows) | `linux/amd64` | 25.0 ms | 26.1 ms | 0/5 | 0/2 | NO | MISS | MISS | MISS | MISS |
+| `agentir leakcheck` | `windows/amd64` | 13.8 ms | 14.9 ms | **5/5** | **0/2** | **NO** | HIT | **HIT** | HIT | HIT |
+| `betterleaks 2.0.3 auto --redact` | `windows/amd64` | 89.6 ms | 98.5 ms | 2/5 | 0/2 | NO | MISS | MISS | MISS | HIT |
+
+*Caveat:* `betterleaks 2.0.3` was invoked with default flags (`auto --no-banner --redact --output <file>`) without custom rules; it cleanly skipped the placeholder key and printed zero raw secrets, catching `claude_allow` and `opencode_persist_j`, while missing the two deleted `state.vscdb` rows and the `AKIA` key inside the orphan `-wal`.
+
 ## Root Causes Fixed by This Benchmark
 
 1. **False-positive varint alignment swallowing deleted cells (`internal/sqlitecarve/btree.go`):** A loose record-header scan matched ASCII/padding bytes inside unallocated leaf space, advancing `end` across subsequent deleted rows and splitting a secret token across bogus columns. Added a strict first-pass SQLite leaf-cell invariant (`payload_len == hdrLen + dataBytes`), a zero-padding blob filter for the fallback pass, and multi-run extraction in `carveFreeblockTextFallback`.
 2. **Missing secret redaction on `key` field (`internal/parsers/cursor.go`):** `ScrubSecrets` ran only on `val` (`Values[1]`), leaving `key` (`Values[0]`) unredacted when a fallback carver placed recovered text in column 0. Both `key` and `val` are now scrubbed before emission.
+3. **Orphan-WAL UTF-16LE false re-decode (`internal/sqlitecarve/wal.go`):** Running a UTF-16LE fallback pass unconditionally over UTF-8 orphan `-wal` frames decoded raw ASCII bytes as bogus CJK/bidi runes and triggered false `AGENTIR-UNICODE-001` `CRITICAL` findings. Fixed by running the UTF-16LE fallback only when the UTF-8 pass returns `0` rows and `walLooksUTF16LE` confirms ASCII-range UTF-16LE byte runs.
 
 ## Limitations
 

@@ -1,0 +1,43 @@
+{
+  "runs": 10,
+  "results": [
+    {
+      "tool": "agentir",
+      "runs": 10,
+      "median_ms": 13.84,
+      "p95_ms": 14.95,
+      "true_positives": 5,
+      "true_possible": 5,
+      "false_positives": 0,
+      "raw_secret_printed": false,
+      "scenarios": {
+        "claude_allow": true,
+        "cursor_del_utf8": true,
+        "cursor_del_utf16": true,
+        "codex_orphan_wal": true,
+        "opencode_persist_j": true,
+        "placeholder": false,
+        "vacuumed_ctrl": false
+      }
+    },
+    {
+      "tool": "betterleaks 2.x",
+      "runs": 10,
+      "median_ms": 89.56,
+      "p95_ms": 98.51,
+      "true_positives": 2,
+      "true_possible": 5,
+      "false_positives": 0,
+      "raw_secret_printed": false,
+      "scenarios": {
+        "claude_allow": true,
+        "cursor_del_utf8": false,
+        "cursor_del_utf16": false,
+        "codex_orphan_wal": false,
+        "opencode_persist_j": true,
+        "placeholder": false,
+        "vacuumed_ctrl": false
+      }
+    }
+  ]
+}

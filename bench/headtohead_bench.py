@@ -106,14 +106,16 @@ def main() -> int:
             tools.append(("grep -arEo", [args.grep, "-arEo", REGEX_PAT, tmp]))
         if args.rg:
             tools.append(("rg -a --no-ignore -uu", [args.rg, "-a", "--no-ignore", "-uu", "-o", REGEX_PAT, tmp]))
-        if args.betterleaks:
+        if args.betterleaks and not (os.name == "posix" and args.betterleaks.lower().endswith(".exe") and not tmp.startswith("/mnt/")):
             bl_out = os.path.join(tmp, "betterleaks.json")
             tools.append(
                 (
-                    "betterleaks dir",
-                    [args.betterleaks, "dir", tmp, "--no-banner", "--redact", "--report-format", "json", "--report-path", bl_out],
+                    "betterleaks 2.x",
+                    [args.betterleaks, "auto", tmp, "--no-banner", "--redact", "--output", bl_out],
                 )
             )
+        elif args.betterleaks and os.name == "posix" and args.betterleaks.lower().endswith(".exe"):
+            print(f"note: skipping Windows binary {args.betterleaks} on POSIX temp dir {tmp}; run natively on Windows to measure betterleaks", file=sys.stderr)
         if args.sqlite3:
             # sqlite3 .dump only sees live rows inside valid DBs
             dbs = []
@@ -129,8 +131,8 @@ def main() -> int:
         results = []
         for label, cmd in tools:
             # Warmup
-            if label == "betterleaks dir":
-                bl_path = cmd[cmd.index("--report-path") + 1]
+            if label == "betterleaks 2.x":
+                bl_path = cmd[cmd.index("--output") + 1]
                 if os.path.exists(bl_path):
                     os.remove(bl_path)
             run_tool_once(label, cmd)
@@ -138,8 +140,8 @@ def main() -> int:
             timings: list[float] = []
             last_out = ""
             for _ in range(args.runs):
-                if label == "betterleaks dir":
-                    bl_path = cmd[cmd.index("--report-path") + 1]
+                if label == "betterleaks 2.x":
+                    bl_path = cmd[cmd.index("--output") + 1]
                     if os.path.exists(bl_path):
                         os.remove(bl_path)
                     ms, out, _ = run_tool_once(label, cmd)
@@ -151,13 +153,11 @@ def main() -> int:
                     ms, last_out, _ = run_tool_once(label, cmd)
                 timings.append(ms)
 
-            if label == "betterleaks dir":
-                # betterleaks with --redact should NOT leak raw secrets; check file/match presence heuristically
-                # Also rerun once without --redact purely inside tmp to measure true detection vs redaction behavior.
+            if label == "betterleaks 2.x":
                 bl_raw_path = os.path.join(tmp, "betterleaks_raw.json")
                 raw_cmd = [
-                    args.betterleaks, "dir", tmp, "--no-banner",
-                    "--report-format", "json", "--report-path", bl_raw_path,
+                    args.betterleaks, "auto", tmp, "--no-banner",
+                    "--output", bl_raw_path,
                 ]
                 subprocess.run(raw_cmd, capture_output=True, text=True, check=False)
                 detect_text = open(bl_raw_path, "r", encoding="utf-8", errors="replace").read() if os.path.exists(bl_raw_path) else ""

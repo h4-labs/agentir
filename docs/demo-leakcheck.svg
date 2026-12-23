@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="750" viewBox="0 0 960 750" role="img" aria-label="agentir leakcheck (synthetic multi-agent home, 0 raw secrets)">
+<rect x="0" y="0" width="100%" height="100%" rx="10" fill="#0d1117" stroke="#30363d"/>
+<rect x="0" y="0" width="100%" height="32" rx="10" fill="#161b22"/>
+<rect x="0" y="20" width="100%" height="12" fill="#161b22"/>
+<line x1="0" y1="32" x2="100%" y2="32" stroke="#30363d"/>
+<circle cx="18" cy="16" r="5" fill="#f85149"/>
+<circle cx="34" cy="16" r="5" fill="#d29922"/>
+<circle cx="50" cy="16" r="5" fill="#2ea043"/>
+<text x="480.0" y="20" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">agentir leakcheck (synthetic multi-agent home, 0 raw secrets)</text>
+<text x="20" y="58" xml:space="preserve" fill="#58a6ff" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">$ agentir leakcheck</text>
+<text x="20" y="76" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">agentir 0.8.1 leakcheck (offline, 237 rules incl. Gitleaks MIT, zero raw secrets printed)</text>
+<text x="20" y="94" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">Root: ~</text>
+<text x="20" y="112" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">Scanned: 1 text files, 5 SQLite DBs in 2 ms</text>
+<text x="20" y="130" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">Found: 5 unique key(s) across 5 exposure(s) (4 deleted/sidecar-only)</text>
+<text x="20" y="148" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5"></text>
+<text x="20" y="166" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">EXPOSED KEYS (grouped by SHA-256 fingerprint):</text>
+<text x="20" y="184" xml:space="preserve" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">  [CRITICAL] github_pat  fp:629959b270fc  ghp_Z1x2...[REDACTED]</text>
+<text x="20" y="202" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    hits: 1  agents: opencode</text>
+<text x="20" y="220" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    layers: ROLLBACK_JOURNAL</text>
+<text x="20" y="238" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    rotate: https://github.com/settings/tokens</text>
+<text x="20" y="256" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    file: ~/.local/share/opencode/opencode.db</text>
+<text x="20" y="274" xml:space="preserve" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">  [CRITICAL] aws_access_key_id  fp:88c1224a2881  AKIA9Q8W...[REDACTED]</text>
+<text x="20" y="292" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    hits: 1  agents: codex</text>
+<text x="20" y="310" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    layers: ORPHAN_WAL</text>
+<text x="20" y="328" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    rotate: https://console.aws.amazon.com/iam/home#/security_credentials</text>
+<text x="20" y="346" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    file: ~/.codex/thread_history_1.sqlite</text>
+<text x="20" y="364" xml:space="preserve" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">  [CRITICAL] openai_project_key  fp:8ac662b63bf6  sk-proj-M4...[REDACTED]</text>
+<text x="20" y="382" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    hits: 1  agents: cursor</text>
+<text x="20" y="400" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    layers: DELETED_SQLITE_UNALLOCATED</text>
+<text x="20" y="418" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    rotate: https://platform.openai.com/api-keys</text>
+<text x="20" y="436" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    file: ~/.config/Cursor/User/globalStorage/state.vscdb</text>
+<text x="20" y="454" xml:space="preserve" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">  [CRITICAL] groq_api_key  fp:b9bef2766788  gsk_Q7wE...[REDACTED]</text>
+<text x="20" y="472" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    hits: 1  agents: cursor</text>
+<text x="20" y="490" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    layers: DELETED_SQLITE_UNALLOCATED</text>
+<text x="20" y="508" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    rotate: https://console.groq.com/keys</text>
+<text x="20" y="526" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    file: ~/.config/Cursor/User/workspaceStorage/ws1/state.vscdb</text>
+<text x="20" y="544" xml:space="preserve" fill="#ff7b72" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">  [CRITICAL] anthropic_api_key  fp:f37bd3dc764e  sk-ant-api...[REDACTED]</text>
+<text x="20" y="562" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    hits: 1  agents: claude_code</text>
+<text x="20" y="580" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    layers: ALLOWED_FOREVER_RULE</text>
+<text x="20" y="598" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    rotate: https://console.anthropic.com/settings/keys</text>
+<text x="20" y="616" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">    file: ~/.claude/settings.local.json</text>
+<text x="20" y="634" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5"></text>
+<text x="20" y="652" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">PERMISSIVE ALLOW-FOREVER RULES (.claude/settings.local.json):</text>
+<text x="20" y="670" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">  - Bash(curl -H &quot;x-api-key: [REDACTED]&quot; https://api.example.org)</text>
+<text x="20" y="688" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5"></text>
+<text x="20" y="706" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">NON-DESTRUCTIVE SCRUB PLAN (run manually after rotating keys &amp; closing IDE):</text>
+<text x="20" y="724" xml:space="preserve" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12.5">  - [cursor] sqlite3 &quot;~/.config/Cursor/User/globalStorage/state.vscdb&quot; &quot;PRAGMA secure_delete = ON; VACUUM;&quot;</text>
+</svg>

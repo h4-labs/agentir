@@ -1,0 +1,155 @@
+{
+  "sqlite_version": "3.54.1",
+  "rows": [
+    {
+      "key": "delete_secure_off_4k",
+      "scenario": "DELETE + secure_delete=OFF (4 KiB UTF-8)",
+      "seeded": 50,
+      "recovered": 50,
+      "carved_deleted": 50,
+      "redacted": 50,
+      "secret_leaked": false,
+      "latency_ms": 14.819000000000138
+    },
+    {
+      "key": "wal_uncheckpointed_4k",
+      "scenario": "WAL uncheckpointed (4 KiB UTF-8)",
+      "seeded": 50,
+      "recovered": 50,
+      "carved_deleted": 56,
+      "redacted": 51,
+      "secret_leaked": false,
+      "latency_ms": 14.535900000000268
+    },
+    {
+      "key": "orphan_wal_4k",
+      "scenario": "Orphan -wal (0-byte main DB)",
+      "seeded": 50,
+      "recovered": 50,
+      "carved_deleted": 56,
+      "redacted": 51,
+      "secret_leaked": false,
+      "latency_ms": 15.93689999999981
+    },
+    {
+      "key": "persist_journal_4k",
+      "scenario": "PERSIST journal + secure_delete=OFF (4 KiB)",
+      "seeded": 25,
+      "recovered": 25,
+      "carved_deleted": 30,
+      "redacted": 25,
+      "secret_leaked": false,
+      "latency_ms": 14.03920000000003
+    },
+    {
+      "key": "persist_journal_sec_on_4k",
+      "scenario": "PERSIST journal + secure_delete=ON (4 KiB)",
+      "seeded": 25,
+      "recovered": 25,
+      "carved_deleted": 30,
+      "redacted": 25,
+      "secret_leaked": false,
+      "latency_ms": 16.033499999999812
+    },
+    {
+      "key": "truncate_journal_4k",
+      "scenario": "TRUNCATE journal + secure_delete=OFF (4 KiB)",
+      "seeded": 25,
+      "recovered": 25,
+      "carved_deleted": 25,
+      "redacted": 25,
+      "secret_leaked": false,
+      "latency_ms": 14.364899999999903
+    },
+    {
+      "key": "memory_journal_sec_off_4k",
+      "scenario": "MEMORY journal + secure_delete=OFF (4 KiB)",
+      "seeded": 25,
+      "recovered": 25,
+      "carved_deleted": 25,
+      "redacted": 25,
+      "secret_leaked": false,
+      "latency_ms": 14.882300000000015
+    },
+    {
+      "key": "auto_vacuum_full_4k",
+      "scenario": "auto_vacuum=FULL + DELETE (4 KiB)",
+      "seeded": 25,
+      "recovered": 25,
+      "carved_deleted": 25,
+      "redacted": 25,
+      "secret_leaked": false,
+      "latency_ms": 14.58219999999999
+    },
+    {
+      "key": "auto_vacuum_inc_4k",
+      "scenario": "auto_vacuum=INCREMENTAL + pragma (4 KiB)",
+      "seeded": 25,
+      "recovered": 25,
+      "carved_deleted": 25,
+      "redacted": 25,
+      "secret_leaked": false,
+      "latency_ms": 14.46539999999974
+    },
+    {
+      "key": "secure_delete_fast_4k",
+      "scenario": "secure_delete=FAST + DELETE (4 KiB)",
+      "seeded": 25,
+      "recovered": 0,
+      "carved_deleted": 0,
+      "redacted": 0,
+      "secret_leaked": false,
+      "latency_ms": 13.283899999999793
+    },
+    {
+      "key": "delete_secure_off_1k",
+      "scenario": "DELETE + secure_delete=OFF (1 KiB pages)",
+      "seeded": 25,
+      "recovered": 25,
+      "carved_deleted": 25,
+      "redacted": 24,
+      "secret_leaked": false,
+      "latency_ms": 14.74780000000031
+    },
+    {
+      "key": "delete_secure_off_16k",
+      "scenario": "DELETE + secure_delete=OFF (16 KiB pages)",
+      "seeded": 50,
+      "recovered": 50,
+      "carved_deleted": 50,
+      "redacted": 50,
+      "secret_leaked": false,
+      "latency_ms": 15.272599999999859
+    },
+    {
+      "key": "delete_utf16le_4k",
+      "scenario": "DELETE + secure_delete=OFF (UTF-16LE)",
+      "seeded": 25,
+      "recovered": 25,
+      "carved_deleted": 25,
+      "redacted": 25,
+      "secret_leaked": false,
+      "latency_ms": 13.955900000000021
+    },
+    {
+      "key": "delete_overflow_6k",
+      "scenario": "DELETE + overflow payload (>6 KiB/row)",
+      "seeded": 15,
+      "recovered": 15,
+      "carved_deleted": 32,
+      "redacted": 15,
+      "secret_leaked": false,
+      "latency_ms": 24.049300000000162
+    },
+    {
+      "key": "vacuum_secure_on",
+      "scenario": "secure_delete=ON + VACUUM (negative control)",
+      "seeded": 25,
+      "recovered": 0,
+      "carved_deleted": 0,
+      "redacted": 0,
+      "secret_leaked": false,
+      "latency_ms": 13.8853000000001
+    }
+  ]
+}

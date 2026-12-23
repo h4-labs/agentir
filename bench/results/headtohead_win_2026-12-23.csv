@@ -1,0 +1,3 @@
+tool,runs,median_ms,p95_ms,true_positives,false_positives,raw_secret_printed,claude_allow,cursor_del_utf8,cursor_del_utf16,codex_orphan_wal,opencode_persist_j,placeholder,vacuumed_ctrl
+agentir,10,13.84,14.95,5,0,False,True,True,True,True,True,False,False
+betterleaks 2.x,10,89.56,98.51,2,0,False,True,False,False,False,True,False,False

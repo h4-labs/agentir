@@ -1,0 +1,81 @@
+{
+  "runs": 10,
+  "results": [
+    {
+      "tool": "agentir",
+      "runs": 10,
+      "median_ms": 14.03,
+      "p95_ms": 15.01,
+      "true_positives": 5,
+      "true_possible": 5,
+      "false_positives": 0,
+      "raw_secret_printed": false,
+      "scenarios": {
+        "claude_allow": true,
+        "cursor_del_utf8": true,
+        "cursor_del_utf16": true,
+        "codex_orphan_wal": true,
+        "opencode_persist_j": true,
+        "placeholder": false,
+        "vacuumed_ctrl": false
+      }
+    },
+    {
+      "tool": "grep -arEo",
+      "runs": 10,
+      "median_ms": 3.02,
+      "p95_ms": 3.58,
+      "true_positives": 4,
+      "true_possible": 5,
+      "false_positives": 1,
+      "raw_secret_printed": true,
+      "scenarios": {
+        "claude_allow": true,
+        "cursor_del_utf8": true,
+        "cursor_del_utf16": false,
+        "codex_orphan_wal": true,
+        "opencode_persist_j": true,
+        "placeholder": true,
+        "vacuumed_ctrl": false
+      }
+    },
+    {
+      "tool": "rg -a --no-ignore -uu",
+      "runs": 10,
+      "median_ms": 10.82,
+      "p95_ms": 12.88,
+      "true_positives": 4,
+      "true_possible": 5,
+      "false_positives": 1,
+      "raw_secret_printed": true,
+      "scenarios": {
+        "claude_allow": true,
+        "cursor_del_utf8": true,
+        "cursor_del_utf16": false,
+        "codex_orphan_wal": true,
+        "opencode_persist_j": true,
+        "placeholder": true,
+        "vacuumed_ctrl": false
+      }
+    },
+    {
+      "tool": "sqlite3 .dump (live rows)",
+      "runs": 10,
+      "median_ms": 25.02,
+      "p95_ms": 26.09,
+      "true_positives": 0,
+      "true_possible": 5,
+      "false_positives": 0,
+      "raw_secret_printed": false,
+      "scenarios": {
+        "claude_allow": false,
+        "cursor_del_utf8": false,
+        "cursor_del_utf16": false,
+        "codex_orphan_wal": false,
+        "opencode_persist_j": false,
+        "placeholder": false,
+        "vacuumed_ctrl": false
+      }
+    }
+  ]
+}

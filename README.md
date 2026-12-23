@@ -6,6 +6,8 @@ You rotated the API key or removed it from git. Cursor, Codex, OpenCode, and Cla
 
 `agentir leakcheck` scans 18 local AI coding agent stores offline without printing a single raw secret:
 
+![agentir leakcheck terminal output on synthetic multi-agent home](docs/demo-leakcheck.svg)
+
 ```bash
 brew tap h4-labs/tap && brew install agentir
 agentir leakcheck             # scan local AI coding agent stores
@@ -14,21 +16,19 @@ agentir leakcheck --repo .    # flag keys removed from git but still present in 
 
 It pairs 237 rules (218 RE2-compiled from [`gitleaks/gitleaks`](THIRD_PARTY_NOTICES.md) MIT plus 19 AI-provider patterns) with a read-only SQLite3 carver covering B-tree freeblocks, unallocated leaf gaps, UTF-16LE pages, orphan `-wal` files, and `PERSIST` rollback journals. Findings are deduplicated by 12-hex SHA-256 prefix with rotation links and a non-destructive `VACUUM` scrub plan.
 
-### `agentir leakcheck` vs `grep -arEo` (Reproducible Synthetic Multi-Agent Home)
+### `agentir leakcheck` vs `grep`, `rg`, `betterleaks`, and `sqlite3` (10-Run Median/p95)
 
-Run `python3 bench/leakcheck_vs_grep_bench.py --bin ./agentir`:
+Run `python3 bench/headtohead_bench.py --bin ./agentir --runs 10` (raw JSON/CSV in [`bench/results/`](bench/results/) and full 15-pragma matrix in [`docs/BENCHMARK.md`](docs/BENCHMARK.md)):
 
-| Scenario | `grep -arEo` (raw bytes) | `agentir leakcheck` | Layer Reported |
-|---|---:|---:|---|
-| Claude Code `.claude/settings.local.json` allow-forever `curl` rule | HIT (prints raw key) | **HIT (redacted)** | `ALLOWED_FOREVER_RULE, LIVE_TEXT` |
-| Cursor `state.vscdb` deleted row (UTF-8, no `VACUUM`) | HIT (prints raw key) | **HIT (redacted)** | `DELETED_SQLITE_UNALLOCATED` |
-| Cursor `state.vscdb` deleted row (**UTF-16LE**) | **MISS** | **HIT (redacted)** | `DELETED_SQLITE_UNALLOCATED` |
-| Codex 0-byte DB + orphan `-wal` | HIT (prints raw key) | **HIT (redacted)** | `ORPHAN_WAL` |
-| OpenCode `PRAGMA journal_mode=PERSIST` zeroed `-journal` | HIT (prints raw key) | **HIT (redacted)** | `ROLLBACK_JOURNAL` |
-| Placeholder fake key (`YOUR_API_KEY_EXAMPLE...`) | **FALSE POSITIVE** | **SKIPPED** | `-` |
-| Negative control (`secure_delete=ON + VACUUM`) | MISS | **MISS** | `-` |
+| Tool | Median (p95) | TP (of 5) | FP (of 2) | Raw Secret Printed | Deleted UTF-16LE | Orphan `-wal` | `PERSIST` Journal |
+|---|---:|---:|---:|---|---|---|---|
+| **`agentir leakcheck`** (`linux`/`win`) | **13.8–14.0 ms** (14.9–15.0 ms) | **5/5** | **0/2** | **NO** | **HIT** | **HIT** | **HIT** |
+| `betterleaks 2.0.3 auto --redact` (`win`) | 89.6 ms (98.5 ms) | 2/5 | 0/2 | NO | MISS | MISS | HIT |
+| `rg -a --no-ignore -uu` (6 regexes) | 10.8 ms (12.9 ms) | 4/5 | 1/2 | YES | MISS | HIT | HIT |
+| `grep -arEo` (6 regexes) | 3.0 ms (3.6 ms) | 4/5 | 1/2 | YES | MISS | HIT | HIT |
+| `sqlite3 .dump` (live rows) | 25.0 ms (26.1 ms) | 0/5 | 0/2 | NO | MISS | MISS | MISS |
 
-Measured runtime (warm cache, 237 rules, single run): **`21.1 ms`** (`agentir leakcheck`) vs **`6.7 ms`** (`grep -arEo`, 6 regexes), **0 raw secrets printed**.
+`betterleaks 2.0.3` and `agentir` both skipped the placeholder key (`YOUR_API_KEY_EXAMPLE...`) and printed zero raw secrets; `betterleaks` missed deleted `state.vscdb` rows (UTF-8 and UTF-16LE) and the orphan `-wal` `AKIA` key under default flags. In the 15-scenario SQLite pragma matrix (`SQLite 3.54.1`), **`PERSIST` journal + `secure_delete=ON` still recovered `25/25`**, while `secure_delete=FAST` and `secure_delete=ON + VACUUM` returned `0/25`.
 
 ## Additional DFIR Subcommands (`collect`, `reconcile`, `report`)
 
