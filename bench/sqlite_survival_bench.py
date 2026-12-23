@@ -52,18 +52,27 @@ def _seed_cursor_rows(cur, prefix, count, pad_len=0):
         )
 
 
-def _run_delete(db_path, prefix, count, page_size=4096, encoding="UTF-8", pad_len=0):
+def _run_delete(db_path, prefix, count, page_size=4096, encoding="UTF-8", pad_len=0, journal_mode="DELETE", auto_vacuum="NONE", secure_delete="OFF", run_incremental_vacuum=False):
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
     cur.execute(f"PRAGMA page_size={page_size}")
     cur.execute(f'PRAGMA encoding="{encoding}"')
-    cur.execute("PRAGMA journal_mode=DELETE")
-    cur.execute("PRAGMA secure_delete=OFF")
+    cur.execute(f"PRAGMA auto_vacuum={auto_vacuum}")
+    cur.execute(f"PRAGMA journal_mode={journal_mode}")
+    cur.execute(f"PRAGMA secure_delete={secure_delete}")
     _seed_cursor_rows(cur, prefix, count, pad_len=pad_len)
     conn.commit()
     cur.execute("DELETE FROM cursorDiskKV")
     conn.commit()
+    if run_incremental_vacuum:
+        cur.execute("PRAGMA incremental_vacuum")
+        conn.commit()
+    j_src = db_path + "-journal"
+    j_bytes = open(j_src, "rb").read() if (journal_mode in ("PERSIST", "TRUNCATE") and os.path.exists(j_src)) else None
     conn.close()
+    if j_bytes is not None:
+        with open(j_src, "wb") as jf:
+            jf.write(j_bytes)
     return prefix, count
 
 
@@ -112,6 +121,13 @@ SCENARIOS = [
     ("delete_secure_off_4k", "DELETE + secure_delete=OFF (4 KiB UTF-8)", lambda p: _run_delete(p, "DEL4K", 50, page_size=4096)),
     ("wal_uncheckpointed_4k", "WAL uncheckpointed (4 KiB UTF-8)", _scenario_wal),
     ("orphan_wal_4k", "Orphan -wal (0-byte main DB)", _scenario_orphan_wal),
+    ("persist_journal_4k", "PERSIST journal + secure_delete=OFF (4 KiB)", lambda p: _run_delete(p, "PERSIST", 25, journal_mode="PERSIST")),
+    ("persist_journal_sec_on_4k", "PERSIST journal + secure_delete=ON (4 KiB)", lambda p: _run_delete(p, "PERSECON", 25, journal_mode="PERSIST", secure_delete="ON")),
+    ("truncate_journal_4k", "TRUNCATE journal + secure_delete=OFF (4 KiB)", lambda p: _run_delete(p, "TRUNC", 25, journal_mode="TRUNCATE")),
+    ("memory_journal_sec_off_4k", "MEMORY journal + secure_delete=OFF (4 KiB)", lambda p: _run_delete(p, "MEMJ", 25, journal_mode="MEMORY")),
+    ("auto_vacuum_full_4k", "auto_vacuum=FULL + DELETE (4 KiB)", lambda p: _run_delete(p, "AVFULL", 25, auto_vacuum="FULL")),
+    ("auto_vacuum_inc_4k", "auto_vacuum=INCREMENTAL + pragma (4 KiB)", lambda p: _run_delete(p, "AVINC", 25, auto_vacuum="INCREMENTAL", run_incremental_vacuum=True)),
+    ("secure_delete_fast_4k", "secure_delete=FAST + DELETE (4 KiB)", lambda p: _run_delete(p, "SDFAST", 25, secure_delete="FAST")),
     ("delete_secure_off_1k", "DELETE + secure_delete=OFF (1 KiB pages)", lambda p: _run_delete(p, "DEL1K", 25, page_size=1024)),
     ("delete_secure_off_16k", "DELETE + secure_delete=OFF (16 KiB pages)", lambda p: _run_delete(p, "DEL16K", 50, page_size=16384)),
     ("delete_utf16le_4k", "DELETE + secure_delete=OFF (UTF-16LE)", lambda p: _run_delete(p, "DELU16", 25, page_size=4096, encoding="UTF-16le")),
@@ -195,8 +211,10 @@ def main():
     rows = run_benchmark(agentir_bin)
     print(to_markdown(rows))
     if args.json_out:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json_out)), exist_ok=True)
         with open(args.json_out, "w", encoding="utf-8") as fh:
-            json.dump(rows, fh, indent=2)
+            json.dump({"sqlite_version": sqlite3.sqlite_version, "rows": rows}, fh, indent=2)
+            fh.write("\n")
     if any(r["secret_leaked"] for r in rows):
         raise SystemExit("FAIL: raw secret canary leaked into case.json")
 
