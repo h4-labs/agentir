@@ -2,11 +2,31 @@
 
 [![CI](https://github.com/h4-labs/agentir/actions/workflows/ci.yml/badge.svg)](https://github.com/h4-labs/agentir/actions/workflows/ci.yml)
 
-**Recover deleted AI coding agent histories, SQLite WAL/rollback-journal frames, and poisoned RAG memory after an incident — completely offline.**
+**Find live API keys, tokens, and session creds leaking across your AI coding agents — including inside *deleted* Cursor/Codex/OpenCode SQLite chats, uncheckpointed `-wal` files, rollback journals, and `.claude/settings.local.json` — without printing a single raw secret.**
 
-When an autonomous coding agent compromises credentials, executes unlogged commands, or leaves truncated local databases behind, wire logs alone rarely survive cleanly on disk. `agentir` (`CGO_ENABLED=0`) opens agent SQLite databases read-only without locking active IDEs, carves deleted rows across B-tree gaps, freelists, orphan `-wal` frames, and `-journal` (`DELETE` & zeroed `PERSIST`) pre-image pages, redacts live credentials deterministically, and correlates host evidence against [agenttap](https://github.com/h4-labs/agenttap) chained wire OCSF logs.
+```bash
+agentir leakcheck
+```
 
-## What `agentir` Does
+`agentir` (`CGO_ENABLED=0`, MIT, zero network) scans 18 AI coding agent ecosystems offline. Unlike plaintext scanners (`grep`, `ripgrep`), it carves binary SQLite3 B-tree freeblocks, unallocated leaf gaps, UTF-16LE pages, orphan `-wal` frames, and zeroed `PERSIST` rollback journals, deduplicates identical keys by SHA-256 fingerprint across agents, links directly to each provider's rotation page, and prints a non-destructive `VACUUM` scrub plan.
+
+### `agentir leakcheck` vs `grep -arEo` (Reproducible Synthetic Multi-Agent Home)
+
+Run `python3 bench/leakcheck_vs_grep_bench.py --bin ./agentir`:
+
+| Scenario | `grep -arEo` (raw bytes) | `agentir leakcheck` | Layer Reported |
+|---|---:|---:|---|
+| Claude Code `.claude/settings.local.json` allow-forever `curl` rule | HIT (prints raw key) | **HIT (redacted)** | `ALLOWED_FOREVER_RULE, LIVE_TEXT` |
+| Cursor `state.vscdb` deleted row (UTF-8, no `VACUUM`) | HIT (prints raw key) | **HIT (redacted)** | `DELETED_SQLITE_UNALLOCATED` |
+| Cursor `state.vscdb` deleted row (**UTF-16LE**) | **MISS** | **HIT (redacted)** | `DELETED_SQLITE_UNALLOCATED` |
+| Codex 0-byte DB + orphan `-wal` | HIT (prints raw key) | **HIT (redacted)** | `ORPHAN_WAL` |
+| OpenCode `PRAGMA journal_mode=PERSIST` zeroed `-journal` | HIT (prints raw key) | **HIT (redacted)** | `ROLLBACK_JOURNAL` |
+| Placeholder fake key (`YOUR_API_KEY_EXAMPLE...`) | **FALSE POSITIVE** | **SKIPPED** | `-` |
+| Negative control (`secure_delete=ON + VACUUM`) | MISS | **MISS** | `-` |
+
+Measured runtime: **`4.8 ms`** (`agentir leakcheck`) vs **`42.2 ms`** (`grep -arEo`), **0 raw secrets printed**.
+
+## What `agentir` Also Does (DFIR & Incident Response)
 
 - **Zero-CGO Streaming SQLite3 + WAL + Freelist + Rollback-Journal Carver (`internal/sqlitecarve`):** Opens active DBs read-only without acquiring SQLite locks, replays uncheckpointed `-wal` frames, carves unallocated B-tree leaf gaps and freelist pages, and extracts pre-image rows from active rollback `-journal` headers (`d9 d5 05 f9 ...`), `PRAGMA journal_mode=PERSIST` zeroed journals, and orphan `-wal`/`-journal` files paired with `0`-byte databases.
 - **18 Supported AI Coding Agent Ecosystems (`internal/parsers`):**

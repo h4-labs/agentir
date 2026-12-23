@@ -1,0 +1,779 @@
+package leakcheck
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/h4-labs/agentir/internal/sqlitecarve"
+)
+
+const maxTextFileBytes = 32 << 20 // 32 MiB cap per text log/config
+
+// StorageLayer labels where an exposure survived on disk.
+const (
+	LayerLiveText            = "LIVE_TEXT"
+	LayerAllowedForeverRule  = "ALLOWED_FOREVER_RULE"
+	LayerLiveSQLite          = "LIVE_SQLITE"
+	LayerDeletedFreeblock    = "DELETED_SQLITE_FREEBLOCK"
+	LayerDeletedUnallocated  = "DELETED_SQLITE_UNALLOCATED"
+	LayerDeletedFreelist     = "DELETED_SQLITE_FREELIST"
+	LayerDeletedWALHistory   = "DELETED_WAL_HISTORY"
+	LayerOrphanWAL           = "ORPHAN_WAL"
+	LayerRollbackJournal     = "ROLLBACK_JOURNAL"
+	LayerDeletedRow          = "DELETED_SQLITE_ROW"
+)
+
+// SecretRule defines one high-precision credential detector and its rotation page.
+type SecretRule struct {
+	Kind      string
+	Severity  string // CRITICAL | HIGH | MEDIUM
+	Regex     *regexp.Regexp
+	MaskLen   int
+	RotateURL string
+	Group     int // capture group containing the secret (0 = whole match)
+}
+
+// DefaultRules covers major AI provider, cloud, VCS, payment, and auth tokens seen in 2026 agent logs.
+var DefaultRules = []SecretRule{
+	{
+		Kind:      "anthropic_api_key",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\bsk-ant-(?:api03|admin01)-[A-Za-z0-9\-_]{24,}\b|\bsk-ant-[A-Za-z0-9\-_]{24,}\b`),
+		MaskLen:   10,
+		RotateURL: "https://console.anthropic.com/settings/keys",
+	},
+	{
+		Kind:      "openai_project_key",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9\-_]{24,}\b`),
+		MaskLen:   10,
+		RotateURL: "https://platform.openai.com/api-keys",
+	},
+	{
+		Kind:      "openrouter_api_key",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\bsk-or-v1-[A-Za-z0-9]{32,}\b`),
+		MaskLen:   10,
+		RotateURL: "https://openrouter.ai/settings/keys",
+	},
+	{
+		Kind:      "groq_api_key",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\bgsk_[A-Za-z0-9]{32,}\b`),
+		MaskLen:   8,
+		RotateURL: "https://console.groq.com/keys",
+	},
+	{
+		Kind:      "fireworks_api_key",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\bfw_[A-Za-z0-9]{20,}\b`),
+		MaskLen:   7,
+		RotateURL: "https://fireworks.ai/account/api-keys",
+	},
+	{
+		Kind:      "openai_api_key",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\bsk-[A-Za-z0-9]{32,}\b`),
+		MaskLen:   7,
+		RotateURL: "https://platform.openai.com/api-keys",
+	},
+	{
+		Kind:      "aws_access_key_id",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
+		MaskLen:   8,
+		RotateURL: "https://console.aws.amazon.com/iam/home#/security_credentials",
+	},
+	{
+		Kind:      "github_fine_pat",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{30,}\b`),
+		MaskLen:   14,
+		RotateURL: "https://github.com/settings/tokens",
+	},
+	{
+		Kind:      "github_pat",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{30,}\b`),
+		MaskLen:   8,
+		RotateURL: "https://github.com/settings/tokens",
+	},
+	{
+		Kind:      "gitlab_pat",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\bglpat-[A-Za-z0-9\-_]{20,}\b`),
+		MaskLen:   9,
+		RotateURL: "https://gitlab.com/-/user_settings/personal_access_tokens",
+	},
+	{
+		Kind:      "google_api_key",
+		Severity:  "HIGH",
+		Regex:     regexp.MustCompile(`\bAIza[0-9A-Za-z\-_]{35}\b`),
+		MaskLen:   8,
+		RotateURL: "https://console.cloud.google.com/apis/credentials",
+	},
+	{
+		Kind:      "huggingface_token",
+		Severity:  "HIGH",
+		Regex:     regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}\b`),
+		MaskLen:   7,
+		RotateURL: "https://huggingface.co/settings/tokens",
+	},
+	{
+		Kind:      "stripe_live_key",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\b(?:sk|rk)_live_[A-Za-z0-9]{24,}\b`),
+		MaskLen:   10,
+		RotateURL: "https://dashboard.stripe.com/apikeys",
+	},
+	{
+		Kind:      "slack_token",
+		Severity:  "HIGH",
+		Regex:     regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z\-]{18,}\b`),
+		MaskLen:   8,
+		RotateURL: "https://api.slack.com/apps",
+	},
+	{
+		Kind:      "npm_token",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\bnpm_[A-Za-z0-9]{32,}\b`),
+		MaskLen:   7,
+		RotateURL: "https://www.npmjs.com/settings/~/tokens",
+	},
+	{
+		Kind:      "pypi_token",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`\bpypi-[A-Za-z0-9\-_]{32,}\b`),
+		MaskLen:   8,
+		RotateURL: "https://pypi.org/manage/account/",
+	},
+	{
+		Kind:      "sendgrid_api_key",
+		Severity:  "HIGH",
+		Regex:     regexp.MustCompile(`\bSG\.[A-Za-z0-9\-_]{16,}\.[A-Za-z0-9\-_]{24,}\b`),
+		MaskLen:   7,
+		RotateURL: "https://app.sendgrid.com/settings/api_keys",
+	},
+	{
+		Kind:      "private_key_pem",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----`),
+		MaskLen:   20,
+		RotateURL: "Rotate the corresponding SSH/TLS key and revoke authorized_keys/certs",
+	},
+	{
+		Kind:      "jwt",
+		Severity:  "MEDIUM",
+		Regex:     regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`),
+		MaskLen:   10,
+		RotateURL: "Revoke active session / refresh token in the issuing IdP or IDE",
+	},
+}
+
+// Exposure represents one redacted credential occurrence on disk.
+type Exposure struct {
+	Kind        string `json:"kind"`
+	Severity    string `json:"severity"`
+	Fingerprint string `json:"fingerprint"` // sha256(secret)[:12]
+	Mask        string `json:"mask"`        // safe prefix + redaction marker only
+	RotateURL   string `json:"rotateUrl"`
+	Agent       string `json:"agent"`
+	Layer       string `json:"layer"`
+	DeletedOnly bool   `json:"deletedOrSidecar"`
+	SourceFile  string `json:"sourceFile"`
+	ContextHint string `json:"contextHint,omitempty"` // key/table/rule name, never raw secret
+}
+
+// KeySummary groups all exposures sharing the same secret fingerprint.
+type KeySummary struct {
+	Fingerprint string   `json:"fingerprint"`
+	Kind        string   `json:"kind"`
+	Severity    string   `json:"severity"`
+	Mask        string   `json:"mask"`
+	RotateURL   string   `json:"rotateUrl"`
+	Count       int      `json:"count"`
+	Agents      []string `json:"agents"`
+	Layers      []string `json:"layers"`
+	Files       []string `json:"files"`
+}
+
+// VacuumAction provides a non-destructive remediation command for a SQLite store holding deleted secrets.
+type VacuumAction struct {
+	Agent      string `json:"agent"`
+	DBPath     string `json:"dbPath"`
+	HasSidecar bool   `json:"hasSidecar"`
+	Command    string `json:"command"`
+	Note       string `json:"note"`
+}
+
+// Report aggregates zero-leak credential exposures across all discovered AI coding agents.
+type Report struct {
+	GeneratedAt       string         `json:"generatedAt"`
+	RootPath          string         `json:"rootPath"`
+	ElapsedMs         int64          `json:"elapsedMs"`
+	FilesScanned      int            `json:"filesScanned"`
+	SQLiteDBsScanned  int            `json:"sqliteDbsScanned"`
+	TotalExposures    int            `json:"totalExposures"`
+	UniqueKeys        int            `json:"uniqueKeys"`
+	DeletedOnlyKeys   int            `json:"deletedOnlyKeys"`
+	ByLayer           map[string]int `json:"byLayer"`
+	Keys              []KeySummary   `json:"keys"`
+	Exposures         []Exposure     `json:"exposures"`
+	VacuumPlan        []VacuumAction `json:"vacuumPlan"`
+	PermissiveRules   []string       `json:"permissiveRules,omitempty"`
+}
+
+// Match holds a single validated, non-placeholder secret finding (internal only; never serialized raw).
+type Match struct {
+	Kind        string
+	Severity    string
+	Fingerprint string
+	Mask        string
+	RotateURL   string
+}
+
+var placeholderSubstrings = []string{
+	"your_api_key", "your-api-key", "your_token", "example", "placeholder",
+	"redacted", "dummy", "changeme", "insert_", "replace_me", "<api", "<token",
+	"0000000000", "1111111111", "xxxxxxxxxx", "aaaaaaaaaa", "test_key", "fake_key",
+}
+
+func isPlaceholder(secret string) bool {
+	if strings.Contains(secret, "PRIVATE KEY-----") {
+		return false
+	}
+	low := strings.ToLower(secret)
+	for _, p := range placeholderSubstrings {
+		if strings.Contains(low, p) {
+			return true
+		}
+	}
+	// Reject trivially low-entropy synthetic filler after prefix (e.g., repeated single char).
+	body := secret
+	if idx := strings.LastIndexAny(secret, "-_."); idx >= 0 && idx+1 < len(secret) {
+		body = secret[idx+1:]
+	}
+	uniq := make(map[rune]bool, len(body))
+	for _, r := range body {
+		uniq[r] = true
+	}
+	return len(body) >= 12 && len(uniq) <= 3
+}
+
+func maskSecret(secret string, keep int) string {
+	if strings.Contains(secret, "PRIVATE KEY-----") {
+		return "-----BEGIN ... PRIVATE KEY-----"
+	}
+	if keep < 4 {
+		keep = 4
+	}
+	if keep > len(secret)/2 {
+		keep = len(secret) / 2
+	}
+	return secret[:keep] + "...[REDACTED]"
+}
+
+func fingerprintSecret(secret string) string {
+	sum := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// ScanText scans text for high-confidence credentials without ever returning raw secret bytes.
+func ScanText(text string) []Match {
+	if len(text) < 16 {
+		return nil
+	}
+	var out []Match
+	seen := make(map[string]bool)
+	for _, rule := range DefaultRules {
+		locs := rule.Regex.FindAllStringSubmatch(text, -1)
+		for _, m := range locs {
+			idx := rule.Group
+			if idx >= len(m) {
+				idx = 0
+			}
+			sec := m[idx]
+			if sec == "" || isPlaceholder(sec) {
+				continue
+			}
+			fp := fingerprintSecret(sec)
+			if seen[fp] {
+				continue
+			}
+			seen[fp] = true
+			out = append(out, Match{
+				Kind:        rule.Kind,
+				Severity:    rule.Severity,
+				Fingerprint: fp,
+				Mask:        maskSecret(sec, rule.MaskLen),
+				RotateURL:   rule.RotateURL,
+			})
+		}
+	}
+	return out
+}
+
+type targetItem struct {
+	agent string
+	path  string
+	isDB  bool
+}
+
+// ScanRoot inspects all supported AI coding agent stores under root and returns a redacted Report.
+func ScanRoot(root string) (*Report, error) {
+	start := time.Now()
+	if root == "" {
+		h, err := os.UserHomeDir()
+		if err != nil {
+			return nil, err
+		}
+		root = h
+	}
+	absRoot, err := filepath.Abs(root)
+	if err == nil {
+		root = absRoot
+	}
+
+	items := discoverTargets(root)
+	rep := &Report{
+		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
+		RootPath:    root,
+		ByLayer:     map[string]int{},
+		Keys:        []KeySummary{},
+		Exposures:   []Exposure{},
+		VacuumPlan:  []VacuumAction{},
+	}
+
+	seenExp := make(map[string]bool)
+	vacuumAdded := make(map[string]bool)
+	addExposure := func(e Exposure) {
+		key := e.Fingerprint + "|" + e.Agent + "|" + e.Layer + "|" + e.SourceFile
+		if seenExp[key] {
+			return
+		}
+		seenExp[key] = true
+		rep.Exposures = append(rep.Exposures, e)
+		rep.ByLayer[e.Layer]++
+	}
+
+	for _, it := range items {
+		if it.isDB {
+			rep.SQLiteDBsScanned++
+			rows, walSnap, _ := sqlitecarve.ExtractAndCarve(it.path, nil)
+			dbDirty := false
+			hasSidecar := walSnap != nil && len(walSnap.AllFrames) > 0
+			if _, err := os.Stat(it.path + "-journal"); err == nil {
+				hasSidecar = true
+			}
+			for _, r := range rows {
+				layer := mapSQLiteLayer(r.Source, r.Deleted)
+				isDel := layer != LayerLiveSQLite
+				hint := r.Table
+				if len(r.Values) > 0 {
+					k0 := r.Values[0].String()
+					if strings.HasPrefix(k0, "cursorAuth/") {
+						addExposure(Exposure{
+							Kind:        "cursor_auth_session",
+							Severity:    "HIGH",
+							Fingerprint: fingerprintSecret(it.path + "|" + k0),
+							Mask:        k0 + "=[REDACTED]",
+							RotateURL:   "https://www.cursor.com/settings",
+							Agent:       it.agent,
+							Layer:       layer,
+							DeletedOnly: isDel,
+							SourceFile:  it.path,
+							ContextHint: hint,
+						})
+						continue
+					}
+					if hint == "" && len(k0) > 0 && len(k0) <= 48 && !strings.ContainsAny(k0, "\r\n") {
+						hint = k0
+					}
+				}
+				for _, v := range r.Values {
+					txt := v.String()
+					if txt == "" {
+						continue
+					}
+					for _, m := range ScanText(txt) {
+						addExposure(Exposure{
+							Kind:        m.Kind,
+							Severity:    m.Severity,
+							Fingerprint: m.Fingerprint,
+							Mask:        m.Mask,
+							RotateURL:   m.RotateURL,
+							Agent:       it.agent,
+							Layer:       layer,
+							DeletedOnly: isDel,
+							SourceFile:  it.path,
+							ContextHint: hint,
+						})
+						if isDel {
+							dbDirty = true
+						}
+					}
+				}
+			}
+			if dbDirty && !vacuumAdded[it.path] {
+				vacuumAdded[it.path] = true
+				mainSt, mainErr := os.Stat(it.path)
+				isOrphanMain := mainErr != nil || mainSt.Size() == 0
+				var cmd, note string
+				if isOrphanMain && hasSidecar {
+					cmd = fmt.Sprintf(`# Orphan sidecar only (main DB is 0 bytes): back up then remove "%s-wal" / "%s-journal"`, it.path, it.path)
+					note = "Rotate the exposed key first. Close the IDE/agent, then delete the orphan sidecar file(s) manually after backing up."
+				} else {
+					cmd = fmt.Sprintf(`sqlite3 "%s" "PRAGMA secure_delete = ON; VACUUM;"`, it.path)
+					note = "Rewrites DB pages and zeroes freed space. Close the IDE/agent first and back up before running."
+					if hasSidecar {
+						note += " Also checkpoint/remove -wal or -journal sidecars after rotating keys."
+					}
+				}
+				rep.VacuumPlan = append(rep.VacuumPlan, VacuumAction{
+					Agent:      it.agent,
+					DBPath:     it.path,
+					HasSidecar: hasSidecar,
+					Command:    cmd,
+					Note:       note,
+				})
+			}
+			continue
+		}
+
+		rep.FilesScanned++
+		if strings.EqualFold(filepath.Base(it.path), "settings.local.json") {
+			scanClaudeSettingsLocal(it.agent, it.path, rep, addExposure)
+			continue
+		}
+		scanTextFile(it.agent, it.path, addExposure)
+	}
+
+	buildKeySummaries(rep)
+	rep.TotalExposures = len(rep.Exposures)
+	rep.UniqueKeys = len(rep.Keys)
+	rep.ElapsedMs = time.Since(start).Milliseconds()
+	return rep, nil
+}
+
+func mapSQLiteLayer(src string, deleted bool) string {
+	switch src {
+	case "freeblock":
+		return LayerDeletedFreeblock
+	case "unallocated":
+		return LayerDeletedUnallocated
+	case "freelist":
+		return LayerDeletedFreelist
+	case "wal_history":
+		return LayerDeletedWALHistory
+	case "orphan_wal":
+		return LayerOrphanWAL
+	case "rollback_journal":
+		return LayerRollbackJournal
+	default:
+		if deleted {
+			return LayerDeletedRow
+		}
+		return LayerLiveSQLite
+	}
+}
+
+func scanTextFile(agent, path string, add func(Exposure)) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err == nil && st.Size() > maxTextFileBytes {
+		// Read bounded prefix only rather than exhausting RAM on multi-GB logs.
+		b, _ := io.ReadAll(io.LimitReader(f, maxTextFileBytes))
+		for _, m := range ScanText(string(b)) {
+			add(Exposure{
+				Kind:        m.Kind,
+				Severity:    m.Severity,
+				Fingerprint: m.Fingerprint,
+				Mask:        m.Mask,
+				RotateURL:   m.RotateURL,
+				Agent:       agent,
+				Layer:       LayerLiveText,
+				SourceFile:  path,
+			})
+		}
+		return
+	}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		for _, m := range ScanText(line) {
+			add(Exposure{
+				Kind:        m.Kind,
+				Severity:    m.Severity,
+				Fingerprint: m.Fingerprint,
+				Mask:        m.Mask,
+				RotateURL:   m.RotateURL,
+				Agent:       agent,
+				Layer:       LayerLiveText,
+				SourceFile:  path,
+			})
+		}
+	}
+}
+
+func scanClaudeSettingsLocal(agent, path string, rep *Report, add func(Exposure)) {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) == 0 {
+		return
+	}
+	var cfg struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if json.Unmarshal(b, &cfg) == nil && len(cfg.Permissions.Allow) > 0 {
+		for _, rule := range cfg.Permissions.Allow {
+			matches := ScanText(rule)
+			for _, m := range matches {
+				add(Exposure{
+					Kind:        m.Kind,
+					Severity:    m.Severity,
+					Fingerprint: m.Fingerprint,
+					Mask:        m.Mask,
+					RotateURL:   m.RotateURL,
+					Agent:       agent,
+					Layer:       LayerAllowedForeverRule,
+					SourceFile:  path,
+					ContextHint: "permissions.allow",
+				})
+			}
+			low := strings.ToLower(rule)
+			if strings.Contains(low, "curl ") || strings.Contains(low, "wget ") || strings.Contains(low, ".env") || strings.Contains(low, "rm -rf") || strings.Contains(low, "ssh ") {
+				scrubbed := rule
+				for _, r := range DefaultRules {
+					scrubbed = r.Regex.ReplaceAllString(scrubbed, "[REDACTED]")
+				}
+				if len(scrubbed) > 120 {
+					scrubbed = scrubbed[:120] + "..."
+				}
+				rep.PermissiveRules = append(rep.PermissiveRules, scrubbed)
+			}
+		}
+	}
+	// Also scan the full file outside permissions.allow (e.g. env overrides).
+	for _, m := range ScanText(string(b)) {
+		add(Exposure{
+			Kind:        m.Kind,
+			Severity:    m.Severity,
+			Fingerprint: m.Fingerprint,
+			Mask:        m.Mask,
+			RotateURL:   m.RotateURL,
+			Agent:       agent,
+			Layer:       LayerLiveText,
+			SourceFile:  path,
+		})
+	}
+}
+
+func buildKeySummaries(rep *Report) {
+	type agg struct {
+		ks      KeySummary
+		agents  map[string]bool
+		layers  map[string]bool
+		files   map[string]bool
+		hasLive bool
+	}
+	groups := make(map[string]*agg)
+	for _, e := range rep.Exposures {
+		a, ok := groups[e.Fingerprint]
+		if !ok {
+			a = &agg{
+				ks: KeySummary{
+					Fingerprint: e.Fingerprint,
+					Kind:        e.Kind,
+					Severity:    e.Severity,
+					Mask:        e.Mask,
+					RotateURL:   e.RotateURL,
+				},
+				agents: map[string]bool{},
+				layers: map[string]bool{},
+				files:  map[string]bool{},
+			}
+			groups[e.Fingerprint] = a
+		}
+		a.ks.Count++
+		a.agents[e.Agent] = true
+		a.layers[e.Layer] = true
+		a.files[e.SourceFile] = true
+		if !e.DeletedOnly {
+			a.hasLive = true
+		}
+	}
+	rep.DeletedOnlyKeys = 0
+	for _, a := range groups {
+		a.ks.Agents = sortedKeys(a.agents)
+		a.ks.Layers = sortedKeys(a.layers)
+		a.ks.Files = sortedKeys(a.files)
+		if !a.hasLive {
+			rep.DeletedOnlyKeys++
+		}
+		rep.Keys = append(rep.Keys, a.ks)
+	}
+	sevRank := map[string]int{"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2}
+	sort.Slice(rep.Keys, func(i, j int) bool {
+		ri, rj := sevRank[rep.Keys[i].Severity], sevRank[rep.Keys[j].Severity]
+		if ri != rj {
+			return ri < rj
+		}
+		if rep.Keys[i].Count != rep.Keys[j].Count {
+			return rep.Keys[i].Count > rep.Keys[j].Count
+		}
+		return rep.Keys[i].Fingerprint < rep.Keys[j].Fingerprint
+	})
+}
+
+func sortedKeys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func discoverTargets(root string) []targetItem {
+	var out []targetItem
+	seen := make(map[string]bool)
+	add := func(agent, path string, isDB bool) {
+		if path == "" || seen[path] {
+			return
+		}
+		if _, err := os.Stat(path); err != nil {
+			// Still accept 0-byte/missing main DB when an orphan -wal or -journal sidecar exists.
+			if !isDB {
+				return
+			}
+			_, werr := os.Stat(path + "-wal")
+			_, jerr := os.Stat(path + "-journal")
+			if werr != nil && jerr != nil {
+				return
+			}
+		}
+		seen[path] = true
+		out = append(out, targetItem{agent: agent, path: path, isDB: isDB})
+	}
+	addGlob := func(agent, pat string, isDB bool) {
+		matches, _ := filepath.Glob(pat)
+		for _, m := range matches {
+			if isDB {
+				m = strings.TrimSuffix(m, "-wal")
+				m = strings.TrimSuffix(m, "-journal")
+			}
+			add(agent, m, isDB)
+		}
+	}
+
+	// Cursor IDE & CLI
+	for _, p := range []string{
+		filepath.Join(root, "User", "globalStorage", "state.vscdb"),
+		filepath.Join(root, ".config", "Cursor", "User", "globalStorage", "state.vscdb"),
+		filepath.Join(root, "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb"),
+		filepath.Join(root, "AppData", "Roaming", "Cursor", "User", "globalStorage", "state.vscdb"),
+		filepath.Join(root, ".cursor", "state.vscdb"),
+	} {
+		add("cursor", p, true)
+	}
+	for _, ws := range []string{
+		filepath.Join(root, "User", "workspaceStorage"),
+		filepath.Join(root, ".config", "Cursor", "User", "workspaceStorage"),
+		filepath.Join(root, "Library", "Application Support", "Cursor", "User", "workspaceStorage"),
+		filepath.Join(root, "AppData", "Roaming", "Cursor", "User", "workspaceStorage"),
+	} {
+		addGlob("cursor", filepath.Join(ws, "*", "state.vscdb"), true)
+	}
+	addGlob("cursor", filepath.Join(root, ".cursor", "chats", "*", "*", "store.db"), true)
+	addGlob("cursor", filepath.Join(root, ".cursor", "chats", "*", "*", "store.db-wal"), true)
+	add("cursor", filepath.Join(root, ".cursor", "mcp.json"), false)
+	add("cursor", filepath.Join(root, ".cursor", "hooks.json"), false)
+
+	// Claude Code
+	addGlob("claude_code", filepath.Join(root, ".claude", "projects", "*", "*.jsonl"), false)
+	add("claude_code", filepath.Join(root, ".claude", "history.jsonl"), false)
+	add("claude_code", filepath.Join(root, ".claude", "cache", "sync-queue.json"), false)
+	add("claude_code", filepath.Join(root, ".claude", "settings.json"), false)
+	add("claude_code", filepath.Join(root, ".claude", "settings.local.json"), false)
+	add("claude_code", filepath.Join(root, ".claude.json"), false)
+	add("claude_code", filepath.Join(root, ".mcp.json"), false)
+
+	// OpenAI Codex (including orphan -wal sidecars)
+	for _, base := range []string{"state_*.sqlite", "logs_*.sqlite", "thread_history_*.sqlite"} {
+		addGlob("codex", filepath.Join(root, ".codex", base), true)
+		addGlob("codex", filepath.Join(root, ".codex", base+"-wal"), true)
+		addGlob("codex", filepath.Join(root, ".codex", base+"-journal"), true)
+	}
+	addGlob("codex", filepath.Join(root, ".codex", "sessions", "*.jsonl"), false)
+	addGlob("codex", filepath.Join(root, ".codex", "sessions", "*", "*.jsonl"), false)
+	addGlob("codex", filepath.Join(root, ".codex", "sessions", "*", "*", "*", "*.jsonl"), false)
+	addGlob("codex", filepath.Join(root, ".codex", "archived_sessions", "*.jsonl"), false)
+	add("codex", filepath.Join(root, ".codex", "history.jsonl"), false)
+	add("codex", filepath.Join(root, ".codex", "config.toml"), false)
+	add("codex", filepath.Join(root, ".codex", "auth.json"), false)
+
+	// OpenCode
+	for _, d := range []string{
+		filepath.Join(root, ".local", "share", "opencode"),
+		filepath.Join(root, "AppData", "Local", "opencode"),
+		filepath.Join(root, "Library", "Application Support", "opencode"),
+	} {
+		add("opencode", filepath.Join(d, "opencode.db"), true)
+		addGlob("opencode", filepath.Join(d, "*.db"), true)
+		addGlob("opencode", filepath.Join(d, "*.db-journal"), true)
+		addGlob("opencode", filepath.Join(d, "*.db-wal"), true)
+	}
+	addGlob("opencode", filepath.Join(root, ".config", "opencode", "*.json"), false)
+
+	// Cline & Roo Code
+	for _, ide := range []string{
+		filepath.Join(root, ".config", "Code", "User", "globalStorage"),
+		filepath.Join(root, "AppData", "Roaming", "Code", "User", "globalStorage"),
+		filepath.Join(root, "Library", "Application Support", "Code", "User", "globalStorage"),
+		filepath.Join(root, ".config", "Cursor", "User", "globalStorage"),
+		filepath.Join(root, "AppData", "Roaming", "Cursor", "User", "globalStorage"),
+	} {
+		addGlob("cline", filepath.Join(ide, "saoudrizwan.claude-dev", "tasks", "*", "*.json"), false)
+		add("cline", filepath.Join(ide, "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"), false)
+		addGlob("roo_code", filepath.Join(ide, "rooveterinaryinc.roo-cline", "tasks", "*", "*.json"), false)
+		add("roo_code", filepath.Join(ide, "rooveterinaryinc.roo-cline", "settings", "mcp_settings.json"), false)
+	}
+
+	// Copilot, Gemini, Kiro, Trae, Amazon Q, Goose, Continue, Amp, Zed, Windsurf, OpenClaw
+	addGlob("copilot", filepath.Join(root, ".copilot", "session-state", "*", "*.jsonl"), false)
+	add("copilot", filepath.Join(root, ".copilot", "mcp-config.json"), false)
+	add("copilot", filepath.Join(root, ".vscode", "mcp.json"), false)
+	addGlob("gemini_cli", filepath.Join(root, ".gemini", "tmp", "*", "chats", "*.json"), false)
+	add("gemini_cli", filepath.Join(root, ".gemini", "settings.json"), false)
+	add("kiro", filepath.Join(root, ".kiro", "settings", "mcp.json"), false)
+	add("trae", filepath.Join(root, ".trae", "mcp.json"), false)
+	addGlob("amazonq", filepath.Join(root, ".aws", "amazonq", "*.json"), false)
+	addGlob("amazonq", filepath.Join(root, ".aws", "amazonq", "history", "*"), false)
+	add("goose", filepath.Join(root, ".config", "goose", "config.yaml"), false)
+	add("goose", filepath.Join(root, ".config", "goose", "secrets.yaml"), false)
+	add("goose", filepath.Join(root, ".local", "share", "goose", "sessions", "sessions.db"), true)
+	addGlob("continue", filepath.Join(root, ".continue", "sessions", "*.json"), false)
+	add("continue", filepath.Join(root, ".continue", "config.json"), false)
+	add("continue", filepath.Join(root, ".continue", "config.yaml"), false)
+	addGlob("amp", filepath.Join(root, ".config", "amp", "*.json"), false)
+	addGlob("windsurf", filepath.Join(root, ".codeium", "windsurf", "mcp_config.json"), false)
+	addGlob("openclaw", filepath.Join(root, ".openclaw", "*.sqlite"), true)
+	addGlob("openclaw", filepath.Join(root, ".openclaw", "memory", "*.sqlite"), true)
+
+	return out
+}
