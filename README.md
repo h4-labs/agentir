@@ -2,14 +2,17 @@
 
 [![CI](https://github.com/h4-labs/agentir/actions/workflows/ci.yml/badge.svg)](https://github.com/h4-labs/agentir/actions/workflows/ci.yml)
 
-**Find live API keys, tokens, and session creds leaking across your AI coding agents — including inside *deleted* Cursor/Codex/OpenCode SQLite chats, uncheckpointed `-wal` files, rollback journals, and `.claude/settings.local.json` — without printing a single raw secret.**
+You rotated the API key or removed it from git. Cursor, Codex, OpenCode, and Claude Code often keep a copy inside unvacuumed SQLite pages, UTF-16LE rows, orphan `-wal` files, or `.claude/settings.local.json`.
+
+`agentir leakcheck` scans 18 local AI coding agent stores offline without printing a single raw secret:
 
 ```bash
-agentir leakcheck             # scan all 18 local AI coding agent stores
-agentir leakcheck --repo .    # also flag keys removed from git but still surviving in agents
+brew tap h4-labs/tap && brew install agentir
+agentir leakcheck             # scan local AI coding agent stores
+agentir leakcheck --repo .    # flag keys removed from git but still present in agent stores
 ```
 
-`agentir` (`CGO_ENABLED=0`, MIT, zero network) combines **237 secret rules** (218 RE2-compiled from [`gitleaks/gitleaks`](THIRD_PARTY_NOTICES.md) MIT with keyword pre-filters & Shannon entropy + 19 AI-provider rules) with a binary SQLite3 carver covering B-tree freeblocks, unallocated leaf gaps, UTF-16LE pages, orphan `-wal` frames, and zeroed `PERSIST` rollback journals. It deduplicates identical keys by SHA-256 fingerprint across agents, links directly to each provider's rotation page, and prints a non-destructive `VACUUM` / orphan-sidecar scrub plan.
+It pairs 237 rules (218 RE2-compiled from [`gitleaks/gitleaks`](THIRD_PARTY_NOTICES.md) MIT plus 19 AI-provider patterns) with a read-only SQLite3 carver covering B-tree freeblocks, unallocated leaf gaps, UTF-16LE pages, orphan `-wal` files, and `PERSIST` rollback journals. Findings are deduplicated by 12-hex SHA-256 prefix with rotation links and a non-destructive `VACUUM` scrub plan.
 
 ### `agentir leakcheck` vs `grep -arEo` (Reproducible Synthetic Multi-Agent Home)
 
@@ -27,7 +30,7 @@ Run `python3 bench/leakcheck_vs_grep_bench.py --bin ./agentir`:
 
 Measured runtime (warm cache, 237 rules, single run): **`21.1 ms`** (`agentir leakcheck`) vs **`6.7 ms`** (`grep -arEo`, 6 regexes), **0 raw secrets printed**.
 
-## What `agentir` Also Does (DFIR & Incident Response)
+## Additional DFIR Subcommands (`collect`, `reconcile`, `report`)
 
 - **Zero-CGO Streaming SQLite3 + WAL + Freelist + Rollback-Journal Carver (`internal/sqlitecarve`):** Opens active DBs read-only without acquiring SQLite locks, replays uncheckpointed `-wal` frames, carves unallocated B-tree leaf gaps and freelist pages, and extracts pre-image rows from active rollback `-journal` headers (`d9 d5 05 f9 ...`), `PRAGMA journal_mode=PERSIST` zeroed journals, and orphan `-wal`/`-journal` files paired with `0`-byte databases.
 - **18 Supported AI Coding Agent Ecosystems (`internal/parsers`):**
@@ -65,7 +68,7 @@ scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
 scoop install h4-labs/agentir
 
 # Go
-go install github.com/h4-labs/agentir/cmd/agentir@latest
+go install github.com/h4-labs/agentir/cmd/agentir@v0.8.1
 ```
 
 ## Quick Start
@@ -83,7 +86,7 @@ go build -o agentir ./cmd/agentir
 ./agentir report --case case.json --reconcile recon.json --out dossier.html
 ```
 
-## Honest Limits
+## Limitations
 
 - **Encrypted Stores & Cloud-Only Agents:** Encrypted `credentials.enc` (OpenClaw), Windsurf Cascade protobuf stores, and remote Cloud Agent VM transcripts cannot be decrypted offline without host keychain material. `agentir` records these deterministically as `ENCRYPTED_SEALED` with SHA-256 hashes rather than silently skipping them.
 - **Secure-Delete Enabled DBs:** If an agent sets `PRAGMA secure_delete = ON` or executes `VACUUM`, deleted SQLite B-tree/freelist payloads are zero-filled on disk and cannot be carved from database pages. Note that pre-image pages written prior to zeroing in `PERSIST` rollback journals may still survive until overwritten.
@@ -100,6 +103,6 @@ go build -o /tmp/agentir ./cmd/agentir && python3 bench/sqlite_survival_bench.py
 
 Measured on `v0.6.2` (8-scenario matrix, `linux/amd64`, Go 1.27.4): **100%** unique token recovery and **0 raw canary leaks** across `DELETE + secure_delete=OFF` (1 KiB / 4 KiB / 16 KiB / UTF-16LE / >6 KiB overflow), `WAL uncheckpointed`, and `Orphan -wal`; **0% (0/25)** on the `secure_delete=ON + VACUUM` negative control. On >6 KiB overflow payloads, `carvedDeletedCount` dropped from `58` to `32` (`15.7 ms`) after hardening `sqlitecarve` bounds checks.
 
-## Ecosystem
+## License
 
-`agentir leakcheck` JSON feeds directly into [`h4-labs/casegraph`](https://github.com/h4-labs/casegraph) (`casegraph auto`, [interactive demo](https://h4-labs.github.io/casegraph/workbench/)) for cross-tool secret correlation alongside `betterleaks`, `zizmor`, `mcp-diff`, `asar-census`, and `hayabusa`.
+MIT — see [LICENSE](LICENSE).
