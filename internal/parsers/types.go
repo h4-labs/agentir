@@ -16,7 +16,7 @@ import (
 // ArtifactRecord normalizes any extracted or carved AI coding agent activity into a common model.
 type ArtifactRecord struct {
 	Timestamp      string `json:"timestamp"`
-	Agent          string `json:"agent"`          // cursor | codex | claude_code | openclaw | gemini_cli | antigravity | aider | windsurf
+	Agent          string `json:"agent"`           // cursor | codex | claude_code | openclaw | gemini_cli | antigravity | aider | windsurf
 	ArtifactSource string `json:"artifact_source"` // e.g. state.vscdb, state_*.sqlite, history.jsonl, sync-queue.json, memory/*.sqlite
 	RecordType     string `json:"record_type"`     // prompt | tool_call | thinking | hook | mcp_config | rag_chunk | encrypted_sealed | carved_row
 	SessionID      string `json:"session_id,omitempty"`

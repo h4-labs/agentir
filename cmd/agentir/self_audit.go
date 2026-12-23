@@ -16,16 +16,16 @@ import (
 )
 
 type selfAuditSummary struct {
-	Version            string         `json:"version"`
-	RootPath           string         `json:"rootPath"`
-	DurationMs         int64          `json:"durationMs"`
-	AgentsObserved     map[string]int `json:"agentsObserved"`
-	RecordsTotal       int            `json:"recordsTotal"`
-	CarvedDeletedCount int            `json:"carvedDeletedCount"`
-	RedactedSecrets    int            `json:"redactedSecrets"`
-	SealedStores       int            `json:"sealedStores"`
-	FilesHashed        int            `json:"filesHashed"`
-	FindingsCount      int            `json:"findingsCount"`
+	Version            string            `json:"version"`
+	RootPath           string            `json:"rootPath"`
+	DurationMs         int64             `json:"durationMs"`
+	AgentsObserved     map[string]int    `json:"agentsObserved"`
+	RecordsTotal       int               `json:"recordsTotal"`
+	CarvedDeletedCount int               `json:"carvedDeletedCount"`
+	RedactedSecrets    int               `json:"redactedSecrets"`
+	SealedStores       int               `json:"sealedStores"`
+	FilesHashed        int               `json:"filesHashed"`
+	FindingsCount      int               `json:"findingsCount"`
 	Findings           []parsers.Finding `json:"findings,omitempty"`
 }
 

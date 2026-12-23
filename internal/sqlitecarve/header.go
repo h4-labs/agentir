@@ -18,13 +18,13 @@ var (
 
 // DBHeader holds key fields parsed from the 100-byte SQLite3 file header.
 type DBHeader struct {
-	PageSize           int
-	ReservedBytes      int
-	UsableSize         int
-	FirstFreelistPage  uint32
-	FreelistPageCount  uint32
-	TextEncoding       uint32 // 1=UTF-8, 2=UTF-16LE, 3=UTF-16BE
-	PageCount          uint32
+	PageSize          int
+	ReservedBytes     int
+	UsableSize        int
+	FirstFreelistPage uint32
+	FreelistPageCount uint32
+	TextEncoding      uint32 // 1=UTF-8, 2=UTF-16LE, 3=UTF-16BE
+	PageCount         uint32
 }
 
 // ParseHeader reads and validates the 100-byte SQLite3 file header in read-only mode.

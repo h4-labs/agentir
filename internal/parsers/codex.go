@@ -23,8 +23,8 @@ func ParseCodex(root string) ([]ArtifactRecord, []Finding) {
 		return nil, nil
 	}
 
-	knownThreadIDs := make(map[string]string)   // id -> source file
-	existingRollouts := make(map[string]bool)   // filename or thread ID seen in rollout-*.jsonl
+	knownThreadIDs := make(map[string]string) // id -> source file
+	existingRollouts := make(map[string]bool) // filename or thread ID seen in rollout-*.jsonl
 
 	// 1. Dynamic SQLite + orphan WAL discovery (handles 0-byte truncated DB + orphan -wal).
 	sqliteGlobs := []string{
