@@ -331,14 +331,30 @@ func TotalRuleCount() int {
 }
 
 // ScanText scans text using built-in 2026 AI-provider rules plus 218 keyword-prefiltered
-// Gitleaks (MIT) rules with Shannon entropy validation, without ever returning raw secret bytes.
+// Gitleaks (MIT) rules via a single-pass ASCII Aho-Corasick gate with Shannon entropy
+// validation, without ever returning raw secret bytes.
 func ScanText(text string) []Match {
 	if len(text) < 16 {
 		return nil
 	}
+	defIdx, comIdx := rulePrefilter.matchRules(text)
+	if len(defIdx) == 0 && len(comIdx) == 0 {
+		return nil
+	}
 	var out []Match
-	seen := make(map[string]bool)
-	for _, rule := range DefaultRules {
+	var seen map[string]bool
+	addMatch := func(m Match) {
+		if seen == nil {
+			seen = make(map[string]bool, 4)
+		}
+		if seen[m.Fingerprint] {
+			return
+		}
+		seen[m.Fingerprint] = true
+		out = append(out, m)
+	}
+	for _, ri := range defIdx {
+		rule := DefaultRules[ri]
 		locs := rule.Regex.FindAllStringSubmatch(text, -1)
 		for _, m := range locs {
 			idx := rule.Group
@@ -349,25 +365,17 @@ func ScanText(text string) []Match {
 			if sec == "" || isPlaceholder(sec) {
 				continue
 			}
-			fp := fingerprintSecret(sec)
-			if seen[fp] {
-				continue
-			}
-			seen[fp] = true
-			out = append(out, Match{
+			addMatch(Match{
 				Kind:        rule.Kind,
 				Severity:    rule.Severity,
-				Fingerprint: fp,
+				Fingerprint: fingerprintSecret(sec),
 				Mask:        maskSecret(sec, rule.MaskLen),
 				RotateURL:   rule.RotateURL,
 			})
 		}
 	}
-	lowText := strings.ToLower(text)
-	for _, rule := range CommunityRules {
-		if !matchesAnyKeyword(lowText, rule.Keywords) {
-			continue
-		}
+	for _, ri := range comIdx {
+		rule := CommunityRules[ri]
 		locs := rule.Regex.FindAllStringSubmatch(text, -1)
 		for _, m := range locs {
 			idx := rule.SecretGroup
@@ -381,15 +389,10 @@ func ScanText(text string) []Match {
 			if rule.Entropy > 0 && shannonEntropy(sec) < rule.Entropy {
 				continue
 			}
-			fp := fingerprintSecret(sec)
-			if seen[fp] {
-				continue
-			}
-			seen[fp] = true
-			out = append(out, Match{
+			addMatch(Match{
 				Kind:        rule.Kind,
 				Severity:    rule.Severity,
-				Fingerprint: fp,
+				Fingerprint: fingerprintSecret(sec),
 				Mask:        maskSecret(sec, 8),
 				RotateURL:   rule.RotateURL,
 			})
