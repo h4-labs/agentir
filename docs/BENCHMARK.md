@@ -109,6 +109,20 @@ Raw data: [`headtohead_2026-12-23.json`](../bench/results/headtohead_2026-12-23.
 2. **Missing secret redaction on `key` field (`internal/parsers/cursor.go`):** `ScrubSecrets` ran only on `val` (`Values[1]`), leaving `key` (`Values[0]`) unredacted when a fallback carver placed recovered text in column 0. Both `key` and `val` are now scrubbed before emission.
 3. **Orphan-WAL UTF-16LE false re-decode (`internal/sqlitecarve/wal.go`):** Running a UTF-16LE fallback pass unconditionally over UTF-8 orphan `-wal` frames decoded raw ASCII bytes as bogus CJK/bidi runes and triggered false `AGENTIR-UNICODE-001` `CRITICAL` findings. Fixed by running the UTF-16LE fallback only when the UTF-8 pass returns `0` rows and `walLooksUTF16LE` confirms ASCII-range UTF-16LE byte runs.
 
+## `ScanText` Single-Pass Aho-Corasick Prefilter Speedup (`2026-12-23`, `i9-12900`, `linux/amd64`)
+
+Reproduce with `go test -run='^$' -bench=BenchmarkScanText -benchmem -benchtime=2s ./internal/leakcheck`.
+
+Before adding `internal/leakcheck/prefilter.go` (a single-pass ASCII-lowercased Aho-Corasick automaton gating all 19 `DefaultRules` and 218 `CommunityRules` simultaneously), `ScanText` ran 19 RE2 regexes unconditionally plus ~400 separate `strings.Contains` scans over `strings.ToLower(text)`.
+
+| Benchmark / Suite | Before | After (`prefilter.go`) | Speedup |
+|---|---:|---:|---:|
+| `BenchmarkScanTextClean256KiB` | `62.29 ms/op` (`4.16 MB/s`, `242 B/op`) | **`0.50 ms/op` (`516.36 MB/s`, `0 B/op`, `0 allocs/op`)** | **`124×`** |
+| `BenchmarkScanTextWithSecret` | `2.35 ms/op` (`3.52 MB/s`, `11,616 B/op`) | **`0.13 ms/op` (`64.65 MB/s`, `2,196 B/op`)** | **`18.4×`** |
+| `go test -race ./internal/leakcheck` (incl. 34 MiB tail test) | `98.18 s` | **`2.11 s`** | **`46.5×`** |
+
+Equivalence against the unprefiltered brute-force matcher is verified by `TestPrefilterMatchesNaiveScan`.
+
 ## Limitations
 
 - Synthetic single-table `cursorDiskKV` layouts (1 KiB, 4 KiB, and 16 KiB pages; UTF-8 and UTF-16LE; overflow payloads >6 KiB). Multi-gigabyte real-world databases with mixed agent schemas should be validated separately.

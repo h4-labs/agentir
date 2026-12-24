@@ -28,7 +28,7 @@ Run `python3 bench/headtohead_bench.py --bin ./agentir --runs 10` (raw JSON/CSV 
 | `grep -arEo` (6 regexes) | 3.0 ms (3.6 ms) | 4/5 | 1/2 | YES | MISS | HIT | HIT |
 | `sqlite3 .dump` (live rows) | 25.0 ms (26.1 ms) | 0/5 | 0/2 | NO | MISS | MISS | MISS |
 
-`betterleaks 2.0.3` and `agentir` both skipped the placeholder key (`YOUR_API_KEY_EXAMPLE...`) and printed zero raw secrets; `betterleaks` missed deleted `state.vscdb` rows (UTF-8 and UTF-16LE) and the orphan `-wal` `AKIA` key under default flags. In the 15-scenario SQLite pragma matrix (`SQLite 3.54.1`), **`PERSIST` journal + `secure_delete=ON` still recovered `25/25`**, while `secure_delete=FAST` and `secure_delete=ON + VACUUM` returned `0/25`.
+`betterleaks 2.0.3` and `agentir` both skipped the placeholder key (`YOUR_API_KEY_EXAMPLE...`) and printed zero raw secrets; `betterleaks` missed deleted `state.vscdb` rows (UTF-8 and UTF-16LE) and the orphan `-wal` `AKIA` key under default flags. On clean 256 KiB transcript lines (`i9-12900`), the single-pass ASCII Aho-Corasick prefilter (`internal/leakcheck/prefilter.go`) scans at **`516.4 MB/s` (`0 B/op`, `0 allocs/op` — `124×` faster than before)**. In the 15-scenario SQLite pragma matrix (`SQLite 3.54.1`), **`PERSIST` journal + `secure_delete=ON` still recovered `25/25`**, while `secure_delete=FAST` and `secure_delete=ON + VACUUM` returned `0/25`.
 
 ## Additional DFIR Subcommands (`collect`, `reconcile`, `report`)
 
