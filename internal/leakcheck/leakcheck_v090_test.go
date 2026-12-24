@@ -102,3 +102,78 @@ func TestScanRootStreamingTailAndDedupAndDiscovery(t *testing.T) {
 		}
 	}
 }
+
+func TestScanRootSingleLineOver8MiB(t *testing.T) {
+	home := t.TempDir()
+	p := filepath.Join(home, ".claude", "history.jsonl")
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One continuous 9 MiB JSONL line (exceeds bufio.Scanner 8 MiB token limit) with secret at tail.
+	pad := strings.Repeat("A", 1024*1024)
+	for i := 0; i < 9; i++ {
+		if _, err := f.WriteString(pad); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	tok := "ghp_" + "HugeLine9X8Y7Z6W5V4U3T2S1R0Q9P8O7N"
+	if _, err := f.WriteString(" " + tok + "\n"); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	rep, err := ScanRoot(home)
+	if err != nil {
+		t.Fatalf("ScanRoot: %v", err)
+	}
+	wantFP := fingerprintSecret(tok)
+	for _, ex := range rep.Exposures {
+		if ex.Fingerprint == wantFP {
+			return
+		}
+	}
+	t.Fatal("failed to detect secret past 8 MiB inside a single JSONL line")
+}
+
+func TestSourcegraphCommitSHANotFlaggedAndAssignedTokenFlagged(t *testing.T) {
+	sha := "3bb12739e2b45a8f0c1d9e7a6b5c4d3e2f109876"
+	// Even with "sourcegraph" on the same line, a bare 40-hex commit SHA must not match.
+	benign := "Amp (Sourcegraph) workflow pin uses: actions/checkout@" + sha
+	for _, m := range ScanText(benign) {
+		if m.Kind == "sourcegraph-access-token" {
+			t.Fatalf("unexpected sourcegraph FP on commit SHA: %+v", m)
+		}
+	}
+	// Explicit assignment and sgp_-prefixed tokens must still be detected.
+	if ms := ScanText("sourcegraph_token = " + sha); len(ms) == 0 {
+		t.Fatal("expected explicit sourcegraph_token assignment to match")
+	}
+	sgp := "sgp" + "_0123456789abcdef_" + "abcdef0123456789abcdef0123456789abcdef01"
+	if ms := ScanText("token=" + sgp); len(ms) == 0 {
+		t.Fatal("expected sgp_-prefixed sourcegraph token to match")
+	}
+
+	// Cross-line isolation: keyword on line 1 must not taint line 2.
+	home := t.TempDir()
+	logPath := filepath.Join(home, ".claude", "history.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	content := "sourcegraph notes line\nuses: actions/checkout@" + sha + "\n"
+	if err := os.WriteFile(logPath, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := ScanRoot(home)
+	if err != nil {
+		t.Fatalf("ScanRoot: %v", err)
+	}
+	if rep.UniqueKeys != 0 {
+		t.Fatalf("expected 0 findings on benign two-line file, got %+v", rep.Keys)
+	}
+}

@@ -14,7 +14,7 @@ func runLeakCheck(args []string) int {
 	fs := flag.NewFlagSet("leakcheck", flag.ContinueOnError)
 	root := fs.String("root", "", "User home or evidence root directory (default: current user home)")
 	repo := fs.String("repo", "", "Optional git repository path to correlate agent leaks against git HEAD/history")
-	format := fs.String("format", "text", "Output format: text, markdown, json, or sarif")
+	format := fs.String("format", "text", "Output format: text, markdown, json, sarif, or attest")
 	outPath := fs.String("out", "", "Optional output file path")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -48,6 +48,32 @@ func runLeakCheck(args []string) int {
 			return 3
 		}
 		rendered = string(b)
+	case "attest":
+		verdict := "CLEAN"
+		if rep.UniqueKeys > 0 {
+			verdict = "EXPOSURES_REMAIN"
+		}
+		att := map[string]any{
+			"schema":           "agentir.leakcheck.attestation/v1",
+			"version":          version,
+			"generatedAt":      rep.GeneratedAt,
+			"rootPath":         rep.RootPath,
+			"repoChecked":      rep.RepoChecked,
+			"rulesLoaded":      rep.RulesLoaded,
+			"filesScanned":     rep.FilesScanned,
+			"sqliteDbsScanned": rep.SQLiteDBsScanned,
+			"uniqueKeys":       rep.UniqueKeys,
+			"deletedOnlyKeys":  rep.DeletedOnlyKeys,
+			"vacuumPending":    len(rep.VacuumPlan),
+			"clean":            rep.UniqueKeys == 0,
+			"verdict":          verdict,
+		}
+		b, err := json.MarshalIndent(att, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agentir leakcheck: encode attestation: %v\n", err)
+			return 3
+		}
+		rendered = string(b) + "\n"
 	case "markdown", "md":
 		rendered = renderLeakCheckMarkdown(rep)
 	default:

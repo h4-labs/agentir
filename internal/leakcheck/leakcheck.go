@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -659,13 +660,23 @@ func scanTextFile(agent, path string, add func(Exposure)) {
 		return
 	}
 	defer f.Close()
-	// Stream line-by-line regardless of file size so secrets appended to the tail
-	// of >32 MiB JSONL transcripts are never truncated out.
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
-	for sc.Scan() {
-		line := sc.Text()
-		for _, m := range ScanText(line) {
+	// Scan normal lines individually (prevents cross-line keyword contamination
+	// such as "sourcegraph" in a doc line triggering a 40-hex commit SHA elsewhere)
+	// and fall back to 4 KiB overlap windows only for oversized single lines
+	// (>256 KiB, e.g., JSONL records with base64 screenshots) so arbitrarily long
+	// lines never hit bufio.Scanner ErrTooLong or silently truncate the file.
+	const (
+		chunkSize = 256 * 1024
+		overlap   = 4 * 1024
+	)
+	r := bufio.NewReaderSize(f, chunkSize)
+	var (
+		carryBuf   []byte
+		windowBuf  []byte
+		inLongLine bool
+	)
+	emitWindow := func(w []byte) {
+		for _, m := range ScanText(string(w)) {
 			add(Exposure{
 				Kind:        m.Kind,
 				Severity:    m.Severity,
@@ -676,6 +687,38 @@ func scanTextFile(agent, path string, add func(Exposure)) {
 				Layer:       LayerLiveText,
 				SourceFile:  path,
 			})
+		}
+	}
+	for {
+		frag, rerr := r.ReadSlice('\n')
+		if len(frag) > 0 {
+			if !inLongLine && rerr == nil || (!inLongLine && errors.Is(rerr, io.EOF)) {
+				emitWindow(frag)
+			} else {
+				windowBuf = append(windowBuf[:0], carryBuf...)
+				windowBuf = append(windowBuf, frag...)
+				emitWindow(windowBuf)
+				if errors.Is(rerr, bufio.ErrBufferFull) {
+					inLongLine = true
+					start := 0
+					if len(windowBuf) > overlap {
+						start = len(windowBuf) - overlap
+					}
+					carryBuf = append(carryBuf[:0], windowBuf[start:]...)
+				} else {
+					inLongLine = false
+					carryBuf = carryBuf[:0]
+				}
+			}
+		} else if !errors.Is(rerr, bufio.ErrBufferFull) {
+			inLongLine = false
+			carryBuf = carryBuf[:0]
+		}
+		if rerr != nil {
+			if errors.Is(rerr, bufio.ErrBufferFull) {
+				continue
+			}
+			return
 		}
 	}
 }

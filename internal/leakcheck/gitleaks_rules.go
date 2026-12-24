@@ -1785,7 +1785,7 @@ var CommunityRules = []CommunityRule{
 	{
 		Kind:        "sourcegraph-access-token",
 		Severity:    "HIGH",
-		Regex:       regexp.MustCompile("(?i)\\b(\\b(sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40}|[a-fA-F0-9]{40})\\b)(?:[\\x60'\"\\s;]|\\\\[nr]|$)"),
+		Regex:       regexp.MustCompile("(?i)(?:\\b(sgp_(?:[a-fA-F0-9]{16}|local)_[a-fA-F0-9]{40}|sgp_[a-fA-F0-9]{40})\\b|sourcegraph[_.-]?(?:(?:access|api)[_.-]?)?(?:token|key)[ \\t'\"]{0,10}(?:=|>|:{1,3}=|:|=>)[\\x60'\"\\s=]{0,5}([a-fA-F0-9]{40})\\b)"),
 		Entropy:     3,
 		SecretGroup: 0,
 		Keywords:    []string{"sgp_", "sourcegraph"},

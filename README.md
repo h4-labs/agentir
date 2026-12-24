@@ -10,8 +10,9 @@ You rotated the API key or removed it from git. Cursor, Codex, OpenCode, and Cla
 
 ```bash
 brew tap h4-labs/tap && brew install agentir
-agentir leakcheck             # scan local AI coding agent stores
-agentir leakcheck --repo .    # flag keys removed from git but still present in agent stores
+agentir leakcheck                  # scan local AI coding agent stores
+agentir leakcheck --repo .         # flag keys removed from git but still present in agent stores
+agentir leakcheck --format attest  # emit clean/dirty JSON attestation (agentir.leakcheck.attestation/v1)
 ```
 
 It pairs 237 rules (218 RE2-compiled from [`gitleaks/gitleaks`](THIRD_PARTY_NOTICES.md) MIT plus 19 AI-provider patterns) with a read-only SQLite3 carver covering B-tree freeblocks, unallocated leaf gaps, UTF-16LE pages, orphan `-wal` files, and `PERSIST` rollback journals. Findings are deduplicated by 12-hex SHA-256 prefix with rotation links and a non-destructive `VACUUM` scrub plan.

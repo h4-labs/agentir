@@ -123,6 +123,17 @@ Before adding `internal/leakcheck/prefilter.go` (a single-pass ASCII-lowercased 
 
 Equivalence against the unprefiltered brute-force matcher is verified by `TestPrefilterMatchesNaiveScan`.
 
+## Benign-Repo False-Positive & Line-Isolation Check (`2026-12-24`)
+
+Packing 264 non-test source files (`1.97 MB` across `agentir`, `agenttap`, `mcp-diff`, `mcpguard`, `casegraph`, and `asar-census`, excluding `tests/`, `bench/`, `testdata/`, `fixtures/`, `dist/`, `site/`, and generated census/scorecard datasets) into a synthetic `.claude/history.jsonl` store:
+
+| Configuration | Corpus | Elapsed | Non-Self-Referential FPs | Self-Referential Rule Literals |
+|---|---:|---:|---:|---:|
+| Before (`256 KiB` chunk window + bare 40-hex `sourcegraph-access-token`) | 246 files (`1.4 MB`) | `2,943 ms` | `3` (GitHub Action commit SHAs) | `3` |
+| After (line-by-line + `4 KiB` overlap only for `>256 KiB` lines + assignment/prefix `sourcegraph-access-token`) | 264 files (`1.97 MB`) | **`18 ms`** | **`0`** | `3` |
+
+The 3 remaining hits are literal detector patterns embedded inside `agentir`'s own rule tables (`aws-amazon-bedrock-api-key-short-lived` and `private_key_pem` / `private-key`). Single-line JSONL records exceeding `bufio.Scanner`'s 8 MiB limit are verified by `TestScanRootSingleLineOver8MiB`, and cross-line isolation + commit-SHA rejection by `TestSourcegraphCommitSHANotFlaggedAndAssignedTokenFlagged`.
+
 ## Limitations
 
 - Synthetic single-table `cursorDiskKV` layouts (1 KiB, 4 KiB, and 16 KiB pages; UTF-8 and UTF-16LE; overflow payloads >6 KiB). Multi-gigabyte real-world databases with mixed agent schemas should be validated separately.
