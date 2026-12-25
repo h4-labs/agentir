@@ -455,6 +455,120 @@ func readTableBTree(
 				fbOff = nextFB
 			}
 		}
+
+	case 0x02: // Interior index B-tree page (WITHOUT ROWID tables & secondary indexes)
+		if bhdrOff+12 > len(page) {
+			return nil
+		}
+		ptrOff := bhdrOff + 12
+		for i := 0; i < cellCount; i++ {
+			if ptrOff+i*2+2 > len(page) {
+				break
+			}
+			cOff := int(binary.BigEndian.Uint16(page[ptrOff+i*2 : ptrOff+i*2+2]))
+			if cOff+4 > len(page) {
+				continue
+			}
+			leftChild := binary.BigEndian.Uint32(page[cOff : cOff+4])
+			out = append(out, readTableBTree(r, fileSize, hdr, leftChild, tableName, walPages, seen, carveUnallocated)...)
+		}
+		rightChild := binary.BigEndian.Uint32(page[bhdrOff+8 : bhdrOff+12])
+		out = append(out, readTableBTree(r, fileSize, hdr, rightChild, tableName, walPages, seen, carveUnallocated)...)
+
+	case 0x0A: // Leaf index B-tree page (WITHOUT ROWID rows & index key residues: [payload_len][record])
+		ptrOff := bhdrOff + 8
+		ptrEnd := ptrOff + cellCount*2
+		for i := 0; i < cellCount; i++ {
+			if ptrOff+i*2+2 > len(page) {
+				break
+			}
+			cOff := int(binary.BigEndian.Uint16(page[ptrOff+i*2 : ptrOff+i*2+2]))
+			payload, ok := assembleIndexPayload(r, fileSize, hdr, page, cOff, walPages)
+			if !ok {
+				continue
+			}
+			vals, recOK := DecodeRecordWithEncoding(payload, hdr.TextEncoding)
+			if !recOK {
+				continue
+			}
+			out = append(out, RowRecord{
+				Table:   tableName,
+				Page:    rootPage,
+				Deleted: false,
+				Source:  srcTag,
+				Values:  vals,
+			})
+		}
+		if carveUnallocated && cellContentStart > ptrEnd && cellContentStart <= len(page) {
+			out = append(out, CarvePageRecordsWithEncoding(page[:cellContentStart], rootPage, "unallocated", ptrEnd, hdr.TextEncoding)...)
+		}
 	}
 	return out
+}
+
+func assembleIndexPayload(r io.ReaderAt, fileSize int64, hdr DBHeader, page []byte, cellOff int, walPages map[uint32][]byte) ([]byte, bool) {
+	if cellOff < 0 || cellOff >= len(page) {
+		return nil, false
+	}
+	totalLen, off1, ok := ReadVarint(page, cellOff)
+	if !ok || totalLen <= 0 || totalLen > 64*1024*1024 {
+		return nil, false
+	}
+	u := hdr.UsableSize
+	if u < 480 {
+		u = hdr.PageSize
+	}
+	// SQLite index B-tree payload spill formula (fileformat2.html#b_tree_pages):
+	// X = ((U-12)*64/255)-23, M = ((U-12)*32/255)-23
+	x := ((u - 12) * 64 / 255) - 23
+	localLen := int(totalLen)
+	hasOverflow := false
+	if totalLen > int64(x) {
+		m := ((u - 12) * 32 / 255) - 23
+		k := m + ((int(totalLen) - m) % (u - 4))
+		if k <= x {
+			localLen = k
+		} else {
+			localLen = m
+		}
+		hasOverflow = true
+	}
+	if localLen < 0 || off1+localLen > len(page) {
+		return nil, false
+	}
+	if hasOverflow && off1+localLen+4 > len(page) {
+		return nil, false
+	}
+	// Avoid eager 64 MiB allocation when a crafted overflow record lacks an overflow chain.
+	payload := make([]byte, localLen)
+	copy(payload, page[off1:off1+localLen])
+	if hasOverflow {
+		ovPage := binary.BigEndian.Uint32(page[off1+localLen : off1+localLen+4])
+		visitedPages := make(map[uint32]bool)
+		for ovPage != 0 && len(payload) < int(totalLen) && len(visitedPages) < 4096 {
+			if visitedPages[ovPage] {
+				break
+			}
+			visitedPages[ovPage] = true
+			pBytes, _, ok := readPage(r, fileSize, ovPage, hdr.PageSize, walPages)
+			if !ok || len(pBytes) < 4 {
+				break
+			}
+			nextOv := binary.BigEndian.Uint32(pBytes[0:4])
+			rem := int(totalLen) - len(payload)
+			avail := len(pBytes) - 4
+			if avail > u-4 {
+				avail = u - 4
+			}
+			if rem < avail {
+				avail = rem
+			}
+			payload = append(payload, pBytes[4:4+avail]...)
+			ovPage = nextOv
+		}
+	}
+	if len(payload) != int(totalLen) {
+		return nil, false
+	}
+	return payload, true
 }
