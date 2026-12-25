@@ -586,14 +586,11 @@ func CompareWithGitRepo(rep *Report, repoDir string) error {
 	if err := grepCmd.Start(); err != nil {
 		return fmt.Errorf("git grep start: %w", err)
 	}
-	gsc := bufio.NewScanner(grepOut)
-	gsc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for gsc.Scan() {
-		for _, m := range ScanText(gsc.Text()) {
+	if err := scanReaderLinesBounded(grepOut, func(line string) {
+		for _, m := range ScanText(line) {
 			headFPs[m.Fingerprint] = true
 		}
-	}
-	if err := gsc.Err(); err != nil {
+	}); err != nil {
 		_ = grepCmd.Process.Kill()
 		_ = grepCmd.Wait()
 		return fmt.Errorf("git grep scan: %w", err)
@@ -617,28 +614,24 @@ func CompareWithGitRepo(rep *Report, repoDir string) error {
 		return fmt.Errorf("git log start: %w", err)
 	}
 	commitCount := 0
-	sc := bufio.NewScanner(logOut)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		line := sc.Text()
+	if err := scanReaderLinesBounded(logOut, func(line string) {
 		if strings.HasPrefix(line, "commit ") {
 			commitCount++
 			if commitCount > maxGitCommits {
 				rep.GitHistoryTruncated = true
-				continue
+				return
 			}
 		}
 		if commitCount > maxGitCommits {
-			continue
+			return
 		}
 		if len(line) == 0 || (line[0] != '+' && line[0] != '-') {
-			continue
+			return
 		}
 		for _, m := range ScanText(line) {
 			histFPs[m.Fingerprint] = true
 		}
-	}
-	if err := sc.Err(); err != nil {
+	}); err != nil {
 		_ = logCmd.Process.Kill()
 		_ = logCmd.Wait()
 		return fmt.Errorf("git log scan: %w", err)
@@ -748,7 +741,6 @@ func ScanRoot(root string) (*Report, error) {
 							SourceFile:  it.path,
 							ContextHint: hint,
 						})
-						continue
 					}
 					if hint == "" && len(k0) > 0 && len(k0) <= 48 && !strings.ContainsAny(k0, "\r\n") {
 						hint = k0
@@ -909,6 +901,49 @@ func scanTextFile(agent, path string, add func(Exposure)) error {
 				windowBuf = append(windowBuf[:0], carryBuf...)
 				windowBuf = append(windowBuf, frag...)
 				emitWindow(windowBuf)
+				if errors.Is(rerr, bufio.ErrBufferFull) {
+					inLongLine = true
+					start := 0
+					if len(windowBuf) > overlap {
+						start = len(windowBuf) - overlap
+					}
+					carryBuf = append(carryBuf[:0], windowBuf[start:]...)
+				} else {
+					inLongLine = false
+					carryBuf = carryBuf[:0]
+				}
+			}
+		} else if !errors.Is(rerr, bufio.ErrBufferFull) {
+			inLongLine = false
+			carryBuf = carryBuf[:0]
+		}
+		if rerr != nil {
+			if errors.Is(rerr, bufio.ErrBufferFull) {
+				continue
+			}
+			if errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			return rerr
+		}
+	}
+}
+
+func scanReaderLinesBounded(src io.Reader, emit func(string)) error {
+	const chunkSize = 256 * 1024
+	const overlap = 4 * 1024
+	r := bufio.NewReaderSize(src, chunkSize)
+	var carryBuf, windowBuf []byte
+	inLongLine := false
+	for {
+		frag, rerr := r.ReadSlice('\n')
+		if len(frag) > 0 {
+			if !inLongLine && (rerr == nil || errors.Is(rerr, io.EOF)) {
+				emit(string(frag))
+			} else {
+				windowBuf = append(windowBuf[:0], carryBuf...)
+				windowBuf = append(windowBuf, frag...)
+				emit(string(windowBuf))
 				if errors.Is(rerr, bufio.ErrBufferFull) {
 					inLongLine = true
 					start := 0

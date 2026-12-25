@@ -121,7 +121,7 @@ func CarvePageRecordsWithEncoding(page []byte, pageNo uint32, source string, sta
 				valid = false
 				break
 			}
-			if dataBytes > len(page) && sz > len(page) {
+			if dataBytes > len(page) || sz > len(page) {
 				valid = false
 				break
 			}
@@ -279,7 +279,23 @@ func readPage(r io.ReaderAt, fileSize int64, pageNo uint32, pageSize int, walPag
 	return buf[:n], "btree", true
 }
 
+type overflowBudget struct {
+	remBytes int64
+	seen     map[uint32]bool
+}
+
+func newOverflowBudget() *overflowBudget {
+	return &overflowBudget{
+		remBytes: 64 * 1024 * 1024,
+		seen:     make(map[uint32]bool),
+	}
+}
+
 func assembleLeafPayload(r io.ReaderAt, fileSize int64, hdr DBHeader, page []byte, cellOff int, walPages map[uint32][]byte) (int64, []byte, bool) {
+	return assembleLeafPayloadBudget(r, fileSize, hdr, page, cellOff, walPages, nil)
+}
+
+func assembleLeafPayloadBudget(r io.ReaderAt, fileSize int64, hdr DBHeader, page []byte, cellOff int, walPages map[uint32][]byte, budget *overflowBudget) (int64, []byte, bool) {
 	if cellOff < 0 || cellOff >= len(page) {
 		return 0, nil, false
 	}
@@ -324,10 +340,13 @@ func assembleLeafPayload(r io.ReaderAt, fileSize int64, hdr DBHeader, page []byt
 		ovPage := binary.BigEndian.Uint32(page[off2+localLen : off2+localLen+4])
 		visitedPages := make(map[uint32]bool)
 		for ovPage != 0 && len(payload) < int(totalLen) && len(visitedPages) < 4096 {
-			if visitedPages[ovPage] {
+			if visitedPages[ovPage] || (budget != nil && budget.seen[ovPage]) {
 				break
 			}
 			visitedPages[ovPage] = true
+			if budget != nil {
+				budget.seen[ovPage] = true
+			}
 			pBytes, _, ok := readPage(r, fileSize, ovPage, hdr.PageSize, walPages)
 			if !ok || len(pBytes) < 4 {
 				break
@@ -340,6 +359,12 @@ func assembleLeafPayload(r io.ReaderAt, fileSize int64, hdr DBHeader, page []byt
 			}
 			if rem < avail {
 				avail = rem
+			}
+			if budget != nil {
+				if int64(avail) > budget.remBytes {
+					break
+				}
+				budget.remBytes -= int64(avail)
 			}
 			payload = append(payload, pBytes[4:4+avail]...)
 			ovPage = nextOv
@@ -361,6 +386,20 @@ func readTableBTree(
 	walPages map[uint32][]byte,
 	seen map[uint32]bool,
 	carveUnallocated bool,
+) []RowRecord {
+	return readTableBTreeBudget(r, fileSize, hdr, rootPage, tableName, walPages, seen, carveUnallocated, newOverflowBudget())
+}
+
+func readTableBTreeBudget(
+	r io.ReaderAt,
+	fileSize int64,
+	hdr DBHeader,
+	rootPage uint32,
+	tableName string,
+	walPages map[uint32][]byte,
+	seen map[uint32]bool,
+	carveUnallocated bool,
+	budget *overflowBudget,
 ) []RowRecord {
 	if rootPage == 0 || seen[rootPage] {
 		return nil
@@ -402,10 +441,10 @@ func readTableBTree(
 				continue
 			}
 			leftChild := binary.BigEndian.Uint32(page[cOff : cOff+4])
-			out = append(out, readTableBTree(r, fileSize, hdr, leftChild, tableName, walPages, seen, carveUnallocated)...)
+			out = append(out, readTableBTreeBudget(r, fileSize, hdr, leftChild, tableName, walPages, seen, carveUnallocated, budget)...)
 		}
 		rightChild := binary.BigEndian.Uint32(page[bhdrOff+8 : bhdrOff+12])
-		out = append(out, readTableBTree(r, fileSize, hdr, rightChild, tableName, walPages, seen, carveUnallocated)...)
+		out = append(out, readTableBTreeBudget(r, fileSize, hdr, rightChild, tableName, walPages, seen, carveUnallocated, budget)...)
 
 	case 0x0D: // Leaf table B-tree page
 		ptrOff := bhdrOff + 8
@@ -415,7 +454,7 @@ func readTableBTree(
 				break
 			}
 			cOff := int(binary.BigEndian.Uint16(page[ptrOff+i*2 : ptrOff+i*2+2]))
-			rowid, payload, ok := assembleLeafPayload(r, fileSize, hdr, page, cOff, walPages)
+			rowid, payload, ok := assembleLeafPayloadBudget(r, fileSize, hdr, page, cOff, walPages, budget)
 			if !ok {
 				continue
 			}
@@ -473,10 +512,10 @@ func readTableBTree(
 				continue
 			}
 			leftChild := binary.BigEndian.Uint32(page[cOff : cOff+4])
-			out = append(out, readTableBTree(r, fileSize, hdr, leftChild, tableName, walPages, seen, carveUnallocated)...)
+			out = append(out, readTableBTreeBudget(r, fileSize, hdr, leftChild, tableName, walPages, seen, carveUnallocated, budget)...)
 		}
 		rightChild := binary.BigEndian.Uint32(page[bhdrOff+8 : bhdrOff+12])
-		out = append(out, readTableBTree(r, fileSize, hdr, rightChild, tableName, walPages, seen, carveUnallocated)...)
+		out = append(out, readTableBTreeBudget(r, fileSize, hdr, rightChild, tableName, walPages, seen, carveUnallocated, budget)...)
 
 	case 0x0A: // Leaf index B-tree page (WITHOUT ROWID rows & index key residues: [payload_len][record])
 		ptrOff := bhdrOff + 8
@@ -486,7 +525,7 @@ func readTableBTree(
 				break
 			}
 			cOff := int(binary.BigEndian.Uint16(page[ptrOff+i*2 : ptrOff+i*2+2]))
-			payload, ok := assembleIndexPayload(r, fileSize, hdr, page, cOff, walPages)
+			payload, ok := assembleIndexPayloadBudget(r, fileSize, hdr, page, cOff, walPages, budget)
 			if !ok {
 				continue
 			}
@@ -505,11 +544,36 @@ func readTableBTree(
 		if carveUnallocated && cellContentStart > ptrEnd && cellContentStart <= len(page) {
 			out = append(out, CarvePageRecordsWithEncoding(page[:cellContentStart], rootPage, "unallocated", ptrEnd, hdr.TextEncoding)...)
 		}
+		if carveUnallocated && bhdrOff+3 <= len(page) {
+			fbOff := int(binary.BigEndian.Uint16(page[bhdrOff+1 : bhdrOff+3]))
+			visitedFB := make(map[int]bool)
+			for fbOff >= bhdrOff+8 && fbOff+4 <= len(page) && !visitedFB[fbOff] && len(visitedFB) < 2048 {
+				visitedFB[fbOff] = true
+				nextFB := int(binary.BigEndian.Uint16(page[fbOff : fbOff+2]))
+				fbSize := int(binary.BigEndian.Uint16(page[fbOff+2 : fbOff+4]))
+				if fbSize >= 6 {
+					fbEnd := fbOff + fbSize
+					if fbEnd > len(page) {
+						fbEnd = len(page)
+					}
+					fbRecs := CarvePageRecordsWithEncoding(page[:fbEnd], rootPage, "freeblock", fbOff+4, hdr.TextEncoding)
+					if len(fbRecs) == 0 {
+						fbRecs = carveFreeblockTextFallback(page[fbOff+4:fbEnd], rootPage, "freeblock", hdr.TextEncoding)
+					}
+					out = append(out, fbRecs...)
+				}
+				fbOff = nextFB
+			}
+		}
 	}
 	return out
 }
 
 func assembleIndexPayload(r io.ReaderAt, fileSize int64, hdr DBHeader, page []byte, cellOff int, walPages map[uint32][]byte) ([]byte, bool) {
+	return assembleIndexPayloadBudget(r, fileSize, hdr, page, cellOff, walPages, nil)
+}
+
+func assembleIndexPayloadBudget(r io.ReaderAt, fileSize int64, hdr DBHeader, page []byte, cellOff int, walPages map[uint32][]byte, budget *overflowBudget) ([]byte, bool) {
 	if cellOff < 0 || cellOff >= len(page) {
 		return nil, false
 	}
@@ -549,10 +613,13 @@ func assembleIndexPayload(r io.ReaderAt, fileSize int64, hdr DBHeader, page []by
 		ovPage := binary.BigEndian.Uint32(page[off1+localLen : off1+localLen+4])
 		visitedPages := make(map[uint32]bool)
 		for ovPage != 0 && len(payload) < int(totalLen) && len(visitedPages) < 4096 {
-			if visitedPages[ovPage] {
+			if visitedPages[ovPage] || (budget != nil && budget.seen[ovPage]) {
 				break
 			}
 			visitedPages[ovPage] = true
+			if budget != nil {
+				budget.seen[ovPage] = true
+			}
 			pBytes, _, ok := readPage(r, fileSize, ovPage, hdr.PageSize, walPages)
 			if !ok || len(pBytes) < 4 {
 				break
@@ -565,6 +632,12 @@ func assembleIndexPayload(r io.ReaderAt, fileSize int64, hdr DBHeader, page []by
 			}
 			if rem < avail {
 				avail = rem
+			}
+			if budget != nil {
+				if int64(avail) > budget.remBytes {
+					break
+				}
+				budget.remBytes -= int64(avail)
 			}
 			payload = append(payload, pBytes[4:4+avail]...)
 			ovPage = nextOv

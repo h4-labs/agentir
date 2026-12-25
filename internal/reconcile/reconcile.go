@@ -94,7 +94,9 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 					if tn == "" && ev.AICapability != nil {
 						tn = strings.TrimSpace(ev.AICapability.Name)
 					}
-					if tn != "" && (strings.Contains(ev.MCP.Method, "tools/call") || ev.MCP.EventType == "mcp.tool_call" || ev.AICapability != nil) {
+					isCall := strings.Contains(ev.MCP.Method, "tools/call") || ev.MCP.EventType == "mcp.tool_call"
+					isNonCall := ev.MCP.Method == "tools/list" || strings.Contains(ev.MCP.EventType, "response") || strings.Contains(ev.MCP.EventType, "list")
+					if tn != "" && (isCall || (ev.AICapability != nil && !isNonCall)) {
 						wc := wireCall{
 							ToolName:  tn,
 							SessionID: ev.MCP.SessionID,
