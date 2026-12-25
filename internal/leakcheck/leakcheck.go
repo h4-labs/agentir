@@ -393,6 +393,19 @@ func ScanText(text string) []Match {
 				idx = 0
 			}
 			sec := m[idx]
+			if sec == "" && idx > 0 {
+				// Alternation rules (e.g. atlassian-api-token, kubernetes-secret-yaml, sourcegraph-access-token)
+				// capture the secret in the first non-empty subgroup.
+				for gi := 1; gi < len(m); gi++ {
+					if m[gi] != "" {
+						sec = m[gi]
+						break
+					}
+				}
+			}
+			if idx == 0 {
+				sec = strings.TrimRight(sec, "\"'`;\r\n\t ")
+			}
 			if len(sec) < 12 || isPlaceholder(sec) {
 				continue
 			}
@@ -409,6 +422,98 @@ func ScanText(text string) []Match {
 		}
 	}
 	return out
+}
+
+// RedactText replaces matched secret spans across DefaultRules and CommunityRules
+// (respecting capture group bounds, placeholder filtering, and entropy thresholds)
+// with [CREDENTIAL_REDACTED] while preserving surrounding text structure.
+func RedactText(text string) (string, bool) {
+	if len(text) < 16 {
+		return text, false
+	}
+	defIdx, comIdx := rulePrefilter.matchRules(text)
+	if len(defIdx) == 0 && len(comIdx) == 0 {
+		return text, false
+	}
+	type span struct{ start, end int }
+	var spans []span
+	addSpan := func(s, e int, sec string, entropy float64) {
+		if s < 0 || e <= s || e > len(text) || len(sec) < 12 || isPlaceholder(sec) {
+			return
+		}
+		if entropy > 0 && shannonEntropy(sec) < entropy {
+			return
+		}
+		spans = append(spans, span{start: s, end: e})
+	}
+	for _, ri := range defIdx {
+		rule := DefaultRules[ri]
+		for _, loc := range rule.Regex.FindAllStringSubmatchIndex(text, -1) {
+			idx := rule.Group
+			if idx*2+1 >= len(loc) || loc[idx*2] < 0 {
+				idx = 0
+			}
+			s, e := loc[idx*2], loc[idx*2+1]
+			if s >= 0 && e > s {
+				addSpan(s, e, text[s:e], 0)
+			}
+		}
+	}
+	for _, ri := range comIdx {
+		rule := CommunityRules[ri]
+		for _, loc := range rule.Regex.FindAllStringSubmatchIndex(text, -1) {
+			idx := rule.SecretGroup
+			if idx*2+1 >= len(loc) {
+				idx = 0
+			}
+			s, e := loc[idx*2], loc[idx*2+1]
+			if (s < 0 || e <= s) && idx > 0 {
+				for gi := 1; gi*2+1 < len(loc); gi++ {
+					if loc[gi*2] >= 0 && loc[gi*2+1] > loc[gi*2] {
+						s, e = loc[gi*2], loc[gi*2+1]
+						idx = gi
+						break
+					}
+				}
+			}
+			if s >= 0 && e > s {
+				sec := text[s:e]
+				if idx == 0 {
+					trimmed := strings.TrimRight(sec, "\"'`;\r\n\t ")
+					e = s + len(trimmed)
+					sec = trimmed
+				}
+				addSpan(s, e, sec, rule.Entropy)
+			}
+		}
+	}
+	if len(spans) == 0 {
+		return text, false
+	}
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].start != spans[j].start {
+			return spans[i].start < spans[j].start
+		}
+		return spans[i].end > spans[j].end
+	})
+	merged := spans[:0]
+	for _, sp := range spans {
+		if len(merged) == 0 || sp.start > merged[len(merged)-1].end {
+			merged = append(merged, sp)
+		} else if sp.end > merged[len(merged)-1].end {
+			merged[len(merged)-1].end = sp.end
+		}
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	pos := 0
+	for _, sp := range merged {
+		b.WriteString(text[pos:sp.start])
+		b.WriteString("[CREDENTIAL_REDACTED]")
+		pos = sp.end
+	}
+	b.WriteString(text[pos:])
+	return b.String(), true
 }
 
 // CompareWithGitRepo checks whether secret fingerprints found in AI coding agent stores
@@ -449,6 +554,11 @@ func CompareWithGitRepo(rep *Report, repoDir string) error {
 			headFPs[m.Fingerprint] = true
 		}
 	}
+	if err := gsc.Err(); err != nil {
+		_ = grepCmd.Process.Kill()
+		_ = grepCmd.Wait()
+		return fmt.Errorf("git grep scan: %w", err)
+	}
 	if gerr := grepCmd.Wait(); gerr != nil {
 		var ee *exec.ExitError
 		// git grep exits 1 when there are zero matches (e.g. empty repo).
@@ -488,6 +598,11 @@ func CompareWithGitRepo(rep *Report, repoDir string) error {
 		for _, m := range ScanText(line) {
 			histFPs[m.Fingerprint] = true
 		}
+	}
+	if err := sc.Err(); err != nil {
+		_ = logCmd.Process.Kill()
+		_ = logCmd.Wait()
+		return fmt.Errorf("git log scan: %w", err)
 	}
 	if lerr := logCmd.Wait(); lerr != nil {
 		return fmt.Errorf("git log: %w", lerr)
@@ -807,6 +922,9 @@ func scanClaudeSettingsLocal(agent, path string, rep *Report, add func(Exposure)
 			if strings.Contains(low, "curl ") || strings.Contains(low, "wget ") || strings.Contains(low, ".env") || strings.Contains(low, "rm -rf") || strings.Contains(low, "ssh ") {
 				scrubbed := rule
 				for _, r := range DefaultRules {
+					scrubbed = r.Regex.ReplaceAllString(scrubbed, "[REDACTED]")
+				}
+				for _, r := range CommunityRules {
 					scrubbed = r.Regex.ReplaceAllString(scrubbed, "[REDACTED]")
 				}
 				if len(scrubbed) > 120 {

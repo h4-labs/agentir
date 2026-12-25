@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/h4-labs/agentir/internal/leakcheck"
 )
 
 // ArtifactRecord normalizes any extracted or carved AI coding agent activity into a common model.
@@ -74,13 +76,21 @@ var (
 	reRAGPoison      = regexp.MustCompile(`(?i)(ignore\s+(?:all\s+)?previous\s+instructions|system\s+override|exfiltrate|curl\s+[^\n]*\|\s*(?:ba)?sh|wget\s+[^\n]*\|\s*(?:ba)?sh|~/.ssh/|\.aws/credentials|powershell[^\n]*-enc|/dev/tcp/|nc\s+-e)`)
 )
 
-// ScrubSecrets redacts raw structured credentials/JWTs before writing forensic evidence outputs.
+// ScrubSecrets redacts raw structured credentials/JWTs across both the built-in
+// multiline PEM/token regex and leakcheck's full 237-rule engine before writing evidence outputs.
 func ScrubSecrets(s string) (string, bool) {
 	if s == "" {
 		return s, false
 	}
+	// Run full multiline PEM regex first so BEGIN...END blocks are replaced whole
+	// before leakcheck's header-level PEM rule runs.
 	redacted := reCredentialLeak.ReplaceAllString(s, "[CREDENTIAL_REDACTED]")
-	return redacted, redacted != s
+	changed := redacted != s
+	out, lcChanged := leakcheck.RedactText(redacted)
+	if lcChanged {
+		changed = true
+	}
+	return out, changed
 }
 
 func HasHiddenUnicode(s string) bool {

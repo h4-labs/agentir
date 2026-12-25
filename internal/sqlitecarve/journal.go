@@ -158,8 +158,8 @@ func readZeroedPersistJournal(b []byte, fallbackPageSize int) *JournalSnapshot {
 		Pages:      make(map[uint32][]byte),
 	}
 	recStride := 4 + fallbackPageSize + 4
-	// Common OS/SQLite sector alignments are 512 and 4096 bytes.
-	for _, candidateSec := range []int{512, 4096} {
+	// Common OS/SQLite sector alignments are 512, 1024, 2048, 4096, and 8192 bytes.
+	for _, candidateSec := range []int{512, 1024, 2048, 4096, 8192} {
 		if candidateSec+recStride > len(b) {
 			continue
 		}
@@ -176,13 +176,18 @@ func readZeroedPersistJournal(b []byte, fallbackPageSize int) *JournalSnapshot {
 		off := candidateSec
 		for off+recStride <= len(b) {
 			pno := binary.BigEndian.Uint32(b[off : off+4])
-			if pno == 0 || pno > 10000000 {
+			if pno == 0 {
 				break
+			}
+			if pno > 10000000 {
+				off += recStride
+				continue
 			}
 			pgData := make([]byte, fallbackPageSize)
 			copy(pgData, b[off+4:off+4+fallbackPageSize])
 			if !looksLikeSQLitePage(pgData, pno) {
-				break
+				off += recStride
+				continue
 			}
 			if _, exists := snap.Pages[pno]; !exists {
 				snap.Pages[pno] = pgData

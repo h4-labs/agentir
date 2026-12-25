@@ -1,0 +1,116 @@
+name: "agentir leakcheck"
+description: "Offline AI coding agent credential-leak auditor (SQLite B-tree/freelist/WAL/journal carving, zero raw secrets printed) with fail-closed attestation output."
+branding:
+  icon: "lock"
+  color: "green"
+
+inputs:
+  root:
+    description: "User home or evidence root directory to scan (defaults to runner home)"
+    required: false
+    default: ""
+  repo:
+    description: "Git repository path to correlate rotated/removed secrets against agent stores"
+    required: false
+    default: "."
+  format:
+    description: "Output format: attest, sarif, markdown, json, or text"
+    required: false
+    default: "attest"
+  output:
+    description: "Output file path for generated report"
+    required: false
+    default: "agentir-leakcheck.json"
+  fail-on-incomplete:
+    description: "Fail the workflow if --format attest emits verdict=INCOMPLETE (e.g. skipped targets or truncated git history)"
+    required: false
+    default: "false"
+  version:
+    description: "agentir release tag to download (e.g. v0.9.0)"
+    required: false
+    default: "v0.9.0"
+
+outputs:
+  report-file:
+    description: "Path to generated report file"
+    value: ${{ inputs.output }}
+  verdict:
+    description: "Attestation verdict when format=attest (CLEAN, NON_CLEAN, or INCOMPLETE)"
+    value: ${{ steps.run.outputs.verdict }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install verified agentir binary
+      shell: bash
+      env:
+        AG_VER: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        ARCH="$(uname -m)"
+        case "$ARCH" in
+          x86_64|amd64) GOARCH="amd64" ;;
+          aarch64|arm64) GOARCH="arm64" ;;
+          *) echo "Unsupported arch: $ARCH" >&2; exit 1 ;;
+        esac
+        OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+        EXT=""
+        case "$OS" in
+          mingw*|msys*|cygwin*|windows*) OS="windows"; EXT=".exe" ;;
+        esac
+        ASSET="agentir_${AG_VER}_${OS}_${GOARCH}${EXT}"
+        TMPDIR="$(mktemp -d)"
+        BASE="https://github.com/h4-labs/agentir/releases/download/${AG_VER}"
+        curl -fsSL "${BASE}/${ASSET}" -o "${TMPDIR}/${ASSET}"
+        curl -fsSL "${BASE}/SHA256SUMS.txt" -o "${TMPDIR}/SHA256SUMS.txt"
+        (cd "${TMPDIR}" && grep " ${ASSET}$" SHA256SUMS.txt | sha256sum -c -)
+        chmod +x "${TMPDIR}/${ASSET}"
+        if [ -n "$EXT" ]; then
+          mkdir -p "$HOME/.local/bin"
+          mv "${TMPDIR}/${ASSET}" "$HOME/.local/bin/agentir.exe"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        else
+          mv "${TMPDIR}/${ASSET}" /usr/local/bin/agentir
+        fi
+        rm -rf "${TMPDIR}"
+
+    - name: Run agentir leakcheck
+      id: run
+      shell: bash
+      env:
+        AG_ROOT: ${{ inputs.root }}
+        AG_REPO: ${{ inputs.repo }}
+        AG_FORMAT: ${{ inputs.format }}
+        AG_OUT: ${{ inputs.output }}
+        AG_FAIL_INC: ${{ inputs.fail-on-incomplete }}
+      run: |
+        set -euo pipefail
+        ARGS=(leakcheck --format "${AG_FORMAT}" --out "${AG_OUT}")
+        if [ -n "${AG_ROOT}" ]; then
+          ARGS+=(--root "${AG_ROOT}")
+        fi
+        if [ -n "${AG_REPO}" ]; then
+          ARGS+=(--repo "${AG_REPO}")
+        fi
+        RC=0
+        agentir "${ARGS[@]}" || RC=$?
+        if [ "${AG_FORMAT}" = "attest" ] && [ -f "${AG_OUT}" ]; then
+          VERDICT="$(jq -r '.verdict // "UNKNOWN"' "${AG_OUT}")"
+          echo "verdict=${VERDICT}" >> "$GITHUB_OUTPUT"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### agentir leakcheck attestation"
+              echo ""
+              echo "- **Verdict:** \`${VERDICT}\`"
+              echo "- **Unique keys:** \`$(jq -r '.uniqueKeys // 0' "${AG_OUT}")\`"
+              echo "- **Permissive rules:** \`$(jq -r '.permissiveRuleCount // 0' "${AG_OUT}")\`"
+              echo "- **Skipped targets:** \`$(jq -r '.skippedTargetCount // 0' "${AG_OUT}")\`"
+              echo "- **Git history truncated:** \`$(jq -r '.gitHistoryTruncated // false' "${AG_OUT}")\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$RC" -eq 0 ] && [ "${AG_FAIL_INC}" = "true" ] && [ "${VERDICT}" = "INCOMPLETE" ]; then
+            echo "agentir leakcheck verdict is INCOMPLETE and fail-on-incomplete=true" >&2
+            exit 1
+          fi
+        fi
+        exit "$RC"

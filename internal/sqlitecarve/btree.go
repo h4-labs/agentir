@@ -98,12 +98,9 @@ func CarvePageRecordsWithEncoding(page []byte, pageNo uint32, source string, sta
 		})
 		i = recEnd - 1
 	}
-	if len(out) > 0 {
-		return out
-	}
-
 	// Pass 2: Fallback record-header scan (handles freeblocks whose first 4 bytes were overwritten
-	// and partial/overflow deleted records).
+	// and partial/overflow deleted records). Always run Pass 2 and dedupe by seenText so mixed
+	// pages with both intact and freeblock-overwritten deleted rows do not drop Pass 2 hits.
 	for i := startOff; i < len(page)-6; i++ {
 		hdrLen, off, ok := ReadVarint(page, i)
 		if !ok || hdrLen < 2 || hdrLen > 64 || i+int(hdrLen) > len(page) {
@@ -120,7 +117,11 @@ func CarvePageRecordsWithEncoding(page []byte, pageNo uint32, source string, sta
 				break
 			}
 			sz, szOK := serialTypeSize(st)
-			if !szOK || sz > len(page)-dataBytes {
+			if !szOK {
+				valid = false
+				break
+			}
+			if dataBytes > len(page) && sz > len(page) {
 				valid = false
 				break
 			}
@@ -318,9 +319,12 @@ func assembleLeafPayload(r io.ReaderAt, fileSize int64, hdr DBHeader, page []byt
 
 	if hasOverflow && off2+localLen+4 <= len(page) {
 		ovPage := binary.BigEndian.Uint32(page[off2+localLen : off2+localLen+4])
-		visited := 0
-		for ovPage != 0 && len(payload) < int(totalLen) && visited < 4096 {
-			visited++
+		visitedPages := make(map[uint32]bool)
+		for ovPage != 0 && len(payload) < int(totalLen) && len(visitedPages) < 4096 {
+			if visitedPages[ovPage] {
+				break
+			}
+			visitedPages[ovPage] = true
 			pBytes, _, ok := readPage(r, fileSize, ovPage, hdr.PageSize, walPages)
 			if !ok || len(pBytes) < 4 {
 				break
