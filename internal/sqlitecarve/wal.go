@@ -162,10 +162,16 @@ func ReadWAL(walPath string) (*WALSnapshot, error) {
 //   - Walks all WAL frames (including stale-salt, uncommitted, and overwritten frames) as wal_history.
 //   - If main dbPath is 0-byte / truncated / corrupted, falls back to carving orphan -wal frames (UTF-8 and UTF-16LE).
 func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSnapshot, error) {
-	walSnap, _ := ReadWAL(dbPath + "-wal")
+	walSnap, walErr := ReadWAL(dbPath + "-wal")
 	var walPages map[uint32][]byte
 	if walSnap != nil {
 		walPages = walSnap.Pages
+	}
+	// If -wal exists on disk and failed to parse, record the error so callers (e.g. attest)
+	// can fail closed instead of silently reporting CLEAN on a corrupt WAL sidecar.
+	var sidecarErr error
+	if walErr != nil && !os.IsNotExist(walErr) {
+		sidecarErr = fmt.Errorf("wal sidecar %s-wal: %w", dbPath, walErr)
 	}
 
 	var rows []RowRecord
@@ -219,7 +225,7 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 				rows = append(rows, walHist...)
 			}
 			rows = append(rows, CarveRollbackJournal(dbPath+"-journal", hdr.PageSize, hdr.TextEncoding, liveText)...)
-			return rows, walSnap, nil
+			return rows, walSnap, sidecarErr
 		}
 	}
 
@@ -248,7 +254,10 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 	}
 	rows = append(rows, CarveRollbackJournal(dbPath+"-journal", fallbackPg, 1, liveText)...)
 	if len(rows) > 0 || (walSnap != nil && len(walSnap.AllFrames) > 0) {
-		return rows, walSnap, nil
+		return rows, walSnap, sidecarErr
+	}
+	if sidecarErr != nil {
+		return rows, walSnap, sidecarErr
 	}
 	return rows, walSnap, ErrEmptyDB
 }

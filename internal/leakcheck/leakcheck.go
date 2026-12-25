@@ -2,6 +2,7 @@ package leakcheck
 
 import (
 	"bufio"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -680,7 +681,9 @@ func ScanRoot(root string) (*Report, error) {
 					Path:   it.path,
 					Reason: cerr.Error(),
 				})
-				continue
+				if len(rows) == 0 {
+					continue
+				}
 			}
 			rep.SQLiteDBsScanned++
 			dbDirty := false
@@ -821,6 +824,15 @@ func scanTextFile(agent, path string, add func(Exposure)) error {
 		return err
 	}
 	defer f.Close()
+	var src io.Reader = f
+	if strings.HasSuffix(strings.ToLower(path), ".gz") {
+		gz, gerr := gzip.NewReader(f)
+		if gerr != nil {
+			return fmt.Errorf("gzip open %s: %w", path, gerr)
+		}
+		defer gz.Close()
+		src = io.LimitReader(gz, 64<<20)
+	}
 	// Scan normal lines individually (prevents cross-line keyword contamination
 	// such as "sourcegraph" in a doc line triggering a 40-hex commit SHA elsewhere)
 	// and fall back to 4 KiB overlap windows only for oversized single lines
@@ -830,7 +842,7 @@ func scanTextFile(agent, path string, add func(Exposure)) error {
 		chunkSize = 256 * 1024
 		overlap   = 4 * 1024
 	)
-	r := bufio.NewReaderSize(f, chunkSize)
+	r := bufio.NewReaderSize(src, chunkSize)
 	var (
 		carryBuf   []byte
 		windowBuf  []byte
@@ -1075,8 +1087,11 @@ func discoverTargets(root string) []targetItem {
 	add("cursor", filepath.Join(root, ".cursor", "mcp.json"), false)
 	add("cursor", filepath.Join(root, ".cursor", "hooks.json"), false)
 
-	// Claude Code
+	// Claude Code (incl. gzipped/archived sub-session JSONL)
 	addGlob("claude_code", filepath.Join(root, ".claude", "projects", "*", "*.jsonl"), false)
+	addGlob("claude_code", filepath.Join(root, ".claude", "projects", "*", "*.jsonl.gz"), false)
+	addGlob("claude_code", filepath.Join(root, ".claude", "projects", "*", "*", "*.jsonl"), false)
+	addGlob("claude_code", filepath.Join(root, ".claude", "projects", "*", "*", "*.jsonl.gz"), false)
 	add("claude_code", filepath.Join(root, ".claude", "history.jsonl"), false)
 	add("claude_code", filepath.Join(root, ".claude", "cache", "sync-queue.json"), false)
 	add("claude_code", filepath.Join(root, ".claude", "settings.json"), false)
@@ -1133,13 +1148,40 @@ func discoverTargets(root string) []targetItem {
 	addGlob("gemini_cli", filepath.Join(root, ".gemini", "tmp", "*", "chats", "*.json"), false)
 	add("gemini_cli", filepath.Join(root, ".gemini", "settings.json"), false)
 	add("kiro", filepath.Join(root, ".kiro", "settings", "mcp.json"), false)
+	for _, kDB := range []string{
+		filepath.Join(root, "AppData", "Roaming", "Kiro", "User", "globalStorage", "state.vscdb"),
+		filepath.Join(root, "Library", "Application Support", "Kiro", "User", "globalStorage", "state.vscdb"),
+		filepath.Join(root, ".config", "Kiro", "User", "globalStorage", "state.vscdb"),
+	} {
+		add("kiro", kDB, true)
+	}
 	add("trae", filepath.Join(root, ".trae", "mcp.json"), false)
+	for _, tDB := range []string{
+		filepath.Join(root, "AppData", "Roaming", "Trae", "User", "globalStorage", "state.vscdb"),
+		filepath.Join(root, "Library", "Application Support", "Trae", "User", "globalStorage", "state.vscdb"),
+		filepath.Join(root, ".config", "Trae", "User", "globalStorage", "state.vscdb"),
+	} {
+		add("trae", tDB, true)
+	}
 	addGlob("amazonq", filepath.Join(root, ".aws", "amazonq", "*.json"), false)
 	addGlob("amazonq", filepath.Join(root, ".aws", "amazonq", "history", "*"), false)
-	add("goose", filepath.Join(root, ".config", "goose", "config.yaml"), false)
-	add("goose", filepath.Join(root, ".config", "goose", "secrets.yaml"), false)
-	add("goose", filepath.Join(root, ".local", "share", "goose", "sessions", "sessions.db"), true)
+	for _, gd := range []string{
+		filepath.Join(root, ".config", "goose"),
+		filepath.Join(root, "AppData", "Roaming", "Block", "goose", "config"),
+		filepath.Join(root, "Library", "Application Support", "goose"),
+	} {
+		add("goose", filepath.Join(gd, "config.yaml"), false)
+		add("goose", filepath.Join(gd, "secrets.yaml"), false)
+	}
+	for _, gs := range []string{
+		filepath.Join(root, ".local", "share", "goose", "sessions", "sessions.db"),
+		filepath.Join(root, "AppData", "Roaming", "Block", "goose", "data", "sessions", "sessions.db"),
+		filepath.Join(root, "Library", "Application Support", "Block", "goose", "sessions", "sessions.db"),
+	} {
+		add("goose", gs, true)
+	}
 	addGlob("continue", filepath.Join(root, ".continue", "sessions", "*.json"), false)
+	addGlob("continue", filepath.Join(root, ".continue", "sessions", "*.jsonl"), false)
 	add("continue", filepath.Join(root, ".continue", "config.json"), false)
 	add("continue", filepath.Join(root, ".continue", "config.yaml"), false)
 	addGlob("amp", filepath.Join(root, ".config", "amp", "*.json"), false)
