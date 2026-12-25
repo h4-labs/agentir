@@ -3,6 +3,7 @@ package sqlitecarve
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"math"
 	"os"
 )
@@ -209,7 +210,7 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 				}
 			}
 			if walSnap != nil && len(walSnap.AllFrames) > 0 {
-				walHist := carveHistoricalWALFrames(walSnap, hdr.TextEncoding, liveText)
+				walHist := carveHistoricalWALFrames(f, st.Size(), hdr.ReservedBytes, walSnap, hdr.TextEncoding, liveText)
 				for _, r := range walHist {
 					if k := firstUsefulText(r.Values); k != "" {
 						liveText[k] = true
@@ -225,7 +226,7 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 	// Main DB is 0-byte/truncated/corrupt -> carve directly from orphan -wal frames (UTF-8, or UTF-16LE fallback only when UTF-8 yields nothing and frame bytes look UTF-16LE) or -journal.
 	liveText := make(map[string]bool)
 	if walSnap != nil && len(walSnap.AllFrames) > 0 {
-		utf8Rows := carveHistoricalWALFrames(walSnap, 1, nil)
+		utf8Rows := carveHistoricalWALFrames(nil, 0, 0, walSnap, 1, nil)
 		for _, r := range utf8Rows {
 			if k := firstUsefulText(r.Values); k != "" {
 				liveText[k] = true
@@ -233,7 +234,7 @@ func ExtractAndCarve(dbPath string, targetTables []string) ([]RowRecord, *WALSna
 			rows = append(rows, r)
 		}
 		if len(utf8Rows) == 0 && walLooksUTF16LE(walSnap.AllFrames) {
-			for _, r := range carveHistoricalWALFrames(walSnap, 2, liveText) {
+			for _, r := range carveHistoricalWALFrames(nil, 0, 0, walSnap, 2, liveText) {
 				if k := firstUsefulText(r.Values); k != "" {
 					liveText[k] = true
 				}
@@ -277,12 +278,17 @@ func walLooksUTF16LE(frames []WALFrame) bool {
 	return false
 }
 
-func carveHistoricalWALFrames(walSnap *WALSnapshot, encoding uint32, skipTexts map[string]bool) []RowRecord {
+func carveHistoricalWALFrames(dbReader io.ReaderAt, dbSize int64, reserved int, walSnap *WALSnapshot, encoding uint32, skipTexts map[string]bool) []RowRecord {
 	var out []RowRecord
+	usable := walSnap.PageSize - reserved
+	if usable < 480 {
+		usable = walSnap.PageSize
+	}
 	synthHdr := DBHeader{
-		PageSize:     walSnap.PageSize,
-		UsableSize:   walSnap.PageSize,
-		TextEncoding: encoding,
+		PageSize:      walSnap.PageSize,
+		ReservedBytes: reserved,
+		UsableSize:    usable,
+		TextEncoding:  encoding,
 	}
 	seenWALText := make(map[string]bool)
 	for k := range skipTexts {
@@ -304,7 +310,7 @@ func carveHistoricalWALFrames(walSnap *WALSnapshot, encoding uint32, skipTexts m
 			if cellCount > 0 && ptrOff+cellCount*2 <= len(wf.Data) {
 				for i := 0; i < cellCount; i++ {
 					cOff := int(binary.BigEndian.Uint16(wf.Data[ptrOff+i*2 : ptrOff+i*2+2]))
-					rowid, payload, ok := assembleLeafPayload(nil, 0, synthHdr, wf.Data, cOff, walSnap.Pages)
+					rowid, payload, ok := assembleLeafPayload(dbReader, dbSize, synthHdr, wf.Data, cOff, walSnap.Pages)
 					if !ok {
 						continue
 					}

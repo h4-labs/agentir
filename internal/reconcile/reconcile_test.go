@@ -112,3 +112,49 @@ func TestReconcile_Shadow_WipeCorroborated_And_Clean(t *testing.T) {
 		t.Fatalf("expected RECON-CHAIN-TAMPER on tampered wire OCSF log, got %+v", repTamper)
 	}
 }
+
+func TestReconcile_CountMismatchAndWordBoundary(t *testing.T) {
+	key := []byte("reconcile-hmac-key")
+
+	// Partial proxy bypass: live endpoint saw 2 calls to read_file, wire saw only 1.
+	wire := buildWireOCSF(t, key, []string{"read_file", "cmd"})
+	ep := &parsers.CaseReport{
+		Records: []parsers.ArtifactRecord{
+			{Agent: "claude_code", ToolName: "read_file", SourceFile: "s1.jsonl"},
+			{Agent: "claude_code", ToolName: "read_file", SourceFile: "s2.jsonl"},
+			{
+				Agent:          "codex",
+				MessagePreview: "already executed something unrelated",
+				RecoveredDel:   true,
+				SourceFile:     "/tmp/state.sqlite",
+			},
+		},
+	}
+	rep, err := Reconcile(bytes.NewReader(wire), key, ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawPartial := false
+	for _, d := range rep.Discrepancies {
+		if d.RuleID == "RECON-SHADOW-001" && d.ToolName == "read_file" && strings.Contains(d.Detail, "recorded 2 call(s)") {
+			sawPartial = true
+		}
+		if d.RuleID == "RECON-WIPE-001" && d.ToolName == "cmd" && d.CarvedCorroborated {
+			t.Fatalf("short 3-char tool name must not corroborate unrelated preview: %+v", d)
+		}
+	}
+	if !sawPartial {
+		t.Fatalf("expected RECON-SHADOW-001 partial-bypass count mismatch, got %+v", rep.Discrepancies)
+	}
+
+	// Word-boundary check: "read" must NOT match "already" or "thread".
+	if containsWordBoundary("already created thread", "read") {
+		t.Fatal("expected word-boundary rejection for 'read' inside 'already'/'thread'")
+	}
+	if !containsWordBoundary("invoked exec_cmd(arg)", "exec_cmd") {
+		t.Fatal("expected word-boundary match for 'exec_cmd'")
+	}
+	if containsWordBoundary("exec_cmd_v2", "exec_cmd") {
+		t.Fatal("expected word-boundary rejection for 'exec_cmd' prefix of 'exec_cmd_v2'")
+	}
+}

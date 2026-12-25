@@ -74,6 +74,7 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 	}
 	var wireCalls []wireCall
 	wireByTool := make(map[string]wireCall)
+	wireCountByTool := make(map[string]int)
 
 	br := bufio.NewReaderSize(bytes.NewReader(wireBytes), 1024*1024)
 	for {
@@ -96,6 +97,7 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 						}
 						wireCalls = append(wireCalls, wc)
 						key := strings.ToLower(tn)
+						wireCountByTool[key]++
 						if _, exists := wireByTool[key]; !exists {
 							wireByTool[key] = wc
 						}
@@ -109,6 +111,7 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 	}
 
 	liveByTool := make(map[string]parsers.ArtifactRecord)
+	liveCountByTool := make(map[string]int)
 	var carvedRecords []parsers.ArtifactRecord
 	for _, r := range endpoint.Records {
 		if r.RecoveredDel {
@@ -119,6 +122,7 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 		if r.ToolName != "" {
 			rep.EndpointLiveTools++
 			key := strings.ToLower(strings.TrimSpace(r.ToolName))
+			liveCountByTool[key]++
 			if _, exists := liveByTool[key]; !exists {
 				liveByTool[key] = r
 			}
@@ -129,6 +133,16 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 	for key, lr := range liveByTool {
 		if _, seenOnWire := wireByTool[key]; seenOnWire {
 			matchedSet[lr.ToolName] = true
+			if liveCountByTool[key] > wireCountByTool[key] {
+				rep.Discrepancies = append(rep.Discrepancies, Discrepancy{
+					RuleID:         "RECON-SHADOW-001",
+					Severity:       "HIGH",
+					ToolName:       lr.ToolName,
+					SessionID:      lr.SessionID,
+					EndpointSource: lr.SourceFile,
+					Detail:         fmt.Sprintf("live endpoint recorded %d call(s) to %q in %s but wire OCSF saw only %d (possible partial proxy bypass)", liveCountByTool[key], lr.ToolName, lr.Agent, wireCountByTool[key]),
+				})
+			}
 			continue
 		}
 		rep.Discrepancies = append(rep.Discrepancies, Discrepancy{
@@ -154,7 +168,7 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 		for i := range carvedRecords {
 			cr := &carvedRecords[i]
 			if strings.EqualFold(strings.TrimSpace(cr.ToolName), wc.ToolName) ||
-				strings.Contains(strings.ToLower(cr.MessagePreview), key) {
+				(len(key) >= 4 && containsWordBoundary(strings.ToLower(cr.MessagePreview), key)) {
 				ghost = cr
 				break
 			}
@@ -180,4 +194,25 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 		rep.MatchedTools = append(rep.MatchedTools, t)
 	}
 	return rep, nil
+}
+
+func containsWordBoundary(hay, needle string) bool {
+	isIdent := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+	}
+	idx := 0
+	for {
+		pos := strings.Index(hay[idx:], needle)
+		if pos < 0 {
+			return false
+		}
+		start := idx + pos
+		end := start + len(needle)
+		leftOK := start == 0 || !isIdent(hay[start-1])
+		rightOK := end == len(hay) || !isIdent(hay[end])
+		if leftOK && rightOK {
+			return true
+		}
+		idx = start + 1
+	}
 }
