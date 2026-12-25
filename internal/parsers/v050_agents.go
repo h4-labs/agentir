@@ -1,6 +1,7 @@
 package parsers
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,13 +24,15 @@ func collectTextFiles(agent, recType string, paths []string, seen map[string]boo
 			continue
 		}
 		seen[p] = true
-		b, err := os.ReadFile(p)
-		if err != nil || len(b) == 0 {
+		f, err := os.Open(p)
+		if err != nil {
 			continue
 		}
-		// Bound text scanning to 512 KiB per file to stay memory-safe on large logs.
-		if len(b) > 512*1024 {
-			b = b[:512*1024]
+		// Bound text reads directly to 512 KiB so large logs never load whole into RAM.
+		b, err := io.ReadAll(io.LimitReader(f, 512*1024))
+		_ = f.Close()
+		if err != nil || len(b) == 0 {
+			continue
 		}
 		txt, red := ScrubSecrets(string(b))
 		records = append(records, ArtifactRecord{

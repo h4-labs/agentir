@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -385,13 +386,21 @@ func ToSARIF(rep *parsers.CaseReport, toolVersion string) ([]byte, error) {
 		if strings.EqualFold(f.Severity, "CRITICAL") || strings.EqualFold(f.Severity, "HIGH") {
 			lvl = "error"
 		}
+		var uriParts []string
+		for i, seg := range strings.Split(strings.ReplaceAll(f.File, `\`, "/"), "/") {
+			if i == 0 && len(seg) == 2 && seg[1] == ':' {
+				uriParts = append(uriParts, seg)
+				continue
+			}
+			uriParts = append(uriParts, url.PathEscape(seg))
+		}
 		results = append(results, map[string]any{
 			"ruleId":  f.RuleID,
 			"level":   lvl,
 			"message": map[string]any{"text": f.Detail},
 			"locations": []map[string]any{{
 				"physicalLocation": map[string]any{
-					"artifactLocation": map[string]any{"uri": f.File},
+					"artifactLocation": map[string]any{"uri": strings.Join(uriParts, "/")},
 				},
 			}},
 		})
@@ -449,6 +458,10 @@ func VerifyOCSFChain(r io.Reader, hmacKey []byte) (int, bool, []string) {
 					ri := ev.RecordIntegrity
 					c := chains[ri.ChainUID]
 					if c == nil {
+						if len(chains) > 0 {
+							valid = false
+							failures = append(failures, fmt.Sprintf("multiple chain_uid values in single log (unexpected %q)", ri.ChainUID))
+						}
 						c = &st{}
 						chains[ri.ChainUID] = c
 					}

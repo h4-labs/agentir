@@ -3,6 +3,8 @@ package sqlitecarve
 import (
 	"bytes"
 	"encoding/binary"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -66,4 +68,24 @@ func TestAssembleLeafPayloadNoEagerHugeAlloc(t *testing.T) {
 	if _, _, ok := assembleLeafPayload(nil, 0, hdr, page, 0, nil); ok {
 		t.Fatal("expected assembleLeafPayload to reject missing overflow chain")
 	}
+}
+
+func FuzzExtractAndCarve(f *testing.F) {
+	f.Add([]byte("SQLite format 3\x00"), []byte{0x37, 0x7f, 0x06, 0x82}, []byte{0xd9, 0xd5, 0x05, 0xf9})
+	f.Add([]byte{}, []byte{}, []byte{})
+	f.Fuzz(func(t *testing.T, dbBytes, walBytes, jrnBytes []byte) {
+		if len(dbBytes) > 131072 || len(walBytes) > 131072 || len(jrnBytes) > 131072 {
+			return
+		}
+		dir := t.TempDir()
+		dbPath := filepath.Join(dir, "fuzz.db")
+		_ = os.WriteFile(dbPath, dbBytes, 0o600)
+		if len(walBytes) > 0 {
+			_ = os.WriteFile(dbPath+"-wal", walBytes, 0o600)
+		}
+		if len(jrnBytes) > 0 {
+			_ = os.WriteFile(dbPath+"-journal", jrnBytes, 0o600)
+		}
+		_, _, _ = ExtractAndCarve(dbPath, nil)
+	})
 }
