@@ -65,4 +65,13 @@ func TestReportToSARIF(t *testing.T) {
 	if res.Locations[0].PhysicalLocation.ArtifactLocation.URI != ".claude/history.jsonl" {
 		t.Fatalf("expected relative slash URI, got %q", res.Locations[0].PhysicalLocation.ArtifactLocation.URI)
 	}
+	// Ensure spaces and # in paths are percent-encoded in SARIF URIs.
+	rep.Exposures[0].SourceFile = filepath.Join(root, "my dir", "chat#1.jsonl")
+	b2, err := rep.ToSARIF("0.9.0")
+	if err != nil {
+		t.Fatalf("ToSARIF encoded: %v", err)
+	}
+	if !strings.Contains(string(b2), `"uri": "my%20dir/chat%231.jsonl"`) {
+		t.Fatalf("expected percent-encoded SARIF URI, got:\n%s", b2)
+	}
 }

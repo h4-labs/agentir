@@ -3,16 +3,29 @@ package leakcheck
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strings"
 )
+
+func encodeSARIFURI(p string) string {
+	norm := strings.ReplaceAll(p, `\`, "/")
+	parts := strings.Split(norm, "/")
+	for i, seg := range parts {
+		if i == 0 && len(seg) == 2 && seg[1] == ':' {
+			continue
+		}
+		parts[i] = url.PathEscape(seg)
+	}
+	return strings.Join(parts, "/")
+}
 
 // ToSARIF serializes a leakcheck Report as schema-valid SARIF 2.1.0 for GitHub Code
 // Scanning and cross-tool correlation (partialFingerprints.secretSha256Prefix matches
 // agenttap and casegraph). Raw secret bytes are never present in Report or SARIF output.
 func (rep *Report) ToSARIF(toolVersion string) ([]byte, error) {
 	if toolVersion == "" {
-		toolVersion = "0.8.1"
+		toolVersion = "0.9.0"
 	}
 	var rules []map[string]any
 	var results []map[string]any
@@ -55,7 +68,7 @@ func (rep *Report) ToSARIF(toolVersion string) ([]byte, error) {
 			},
 			"locations": []map[string]any{{
 				"physicalLocation": map[string]any{
-					"artifactLocation": map[string]any{"uri": uri},
+					"artifactLocation": map[string]any{"uri": encodeSARIFURI(uri)},
 				},
 			}},
 		}
