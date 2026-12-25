@@ -147,6 +147,28 @@ func TestReconcile_CountMismatchAndWordBoundary(t *testing.T) {
 		t.Fatalf("expected RECON-SHADOW-001 partial-bypass count mismatch, got %+v", rep.Discrepancies)
 	}
 
+	// Partial log wipe: wire saw 3 non-blocked calls to read_file, live disk retains only 1.
+	wireWipe := buildWireOCSF(t, key, []string{"read_file", "read_file", "read_file"})
+	epWipe := &parsers.CaseReport{
+		Records: []parsers.ArtifactRecord{
+			{Agent: "claude_code", ToolName: "read_file", SourceFile: "s1.jsonl"},
+			{Agent: "claude_code", RecoveredDel: true, ToolName: "read_file", ArtifactSource: "state.sqlite (wal_history)", MessagePreview: "read_file ~/.ssh/id_ed25519", SourceFile: "/tmp/state.sqlite"},
+		},
+	}
+	repWipe, err := Reconcile(bytes.NewReader(wireWipe), key, epWipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawPartialWipe := false
+	for _, d := range repWipe.Discrepancies {
+		if d.RuleID == "RECON-WIPE-001" && d.ToolName == "read_file" && d.CarvedCorroborated && strings.Contains(d.Detail, "3 non-blocked") {
+			sawPartialWipe = true
+		}
+	}
+	if !sawPartialWipe {
+		t.Fatalf("expected RECON-WIPE-001 partial-wipe with carved corroboration, got %+v", repWipe.Discrepancies)
+	}
+
 	// Word-boundary check: "read" must NOT match "already" or "thread".
 	if containsWordBoundary("already created thread", "read") {
 		t.Fatal("expected word-boundary rejection for 'read' inside 'already'/'thread'")

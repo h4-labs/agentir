@@ -75,6 +75,8 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 	var wireCalls []wireCall
 	wireByTool := make(map[string]wireCall)
 	wireCountByTool := make(map[string]int)
+	nonBlockedWireCountByTool := make(map[string]int)
+	nonBlockedWireFirst := make(map[string]wireCall)
 
 	br := bufio.NewReaderSize(bytes.NewReader(wireBytes), 1024*1024)
 	for {
@@ -100,6 +102,12 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 						wireCountByTool[key]++
 						if _, exists := wireByTool[key]; !exists {
 							wireByTool[key] = wc
+						}
+						if !wc.Blocked {
+							nonBlockedWireCountByTool[key]++
+							if _, exists := nonBlockedWireFirst[key]; !exists {
+								nonBlockedWireFirst[key] = wc
+							}
 						}
 					}
 				}
@@ -155,6 +163,7 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 		})
 	}
 
+	reportedPartialWipe := make(map[string]bool)
 	for _, wc := range wireCalls {
 		if wc.Blocked {
 			continue
@@ -162,6 +171,30 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 		key := strings.ToLower(wc.ToolName)
 		if _, onDisk := liveByTool[key]; onDisk {
 			matchedSet[wc.ToolName] = true
+			if nonBlockedWireCountByTool[key] > liveCountByTool[key] && !reportedPartialWipe[key] {
+				reportedPartialWipe[key] = true
+				firstWC := nonBlockedWireFirst[key]
+				d := Discrepancy{
+					RuleID:        "RECON-WIPE-001",
+					Severity:      "CRITICAL",
+					ToolName:      firstWC.ToolName,
+					SessionID:     firstWC.SessionID,
+					WireEventTime: firstWC.TimeISO,
+					Detail:        fmt.Sprintf("wire OCSF recorded %d non-blocked call(s) to %q but live endpoint transcripts retain only %d (possible partial log wiping)", nonBlockedWireCountByTool[key], firstWC.ToolName, liveCountByTool[key]),
+				}
+				for i := range carvedRecords {
+					cr := &carvedRecords[i]
+					if strings.EqualFold(strings.TrimSpace(cr.ToolName), firstWC.ToolName) ||
+						(len(key) >= 4 && containsWordBoundary(strings.ToLower(cr.MessagePreview), key)) {
+						d.CarvedCorroborated = true
+						d.EndpointSource = cr.SourceFile
+						d.CarvedEvidence = fmt.Sprintf("%s: %s", cr.ArtifactSource, cr.MessagePreview)
+						d.Detail = fmt.Sprintf("wire OCSF recorded %d non-blocked call(s) to %q vs %d live on disk AND corroborated by deleted carved record in %s", nonBlockedWireCountByTool[key], firstWC.ToolName, liveCountByTool[key], cr.ArtifactSource)
+						break
+					}
+				}
+				rep.Discrepancies = append(rep.Discrepancies, d)
+			}
 			continue
 		}
 		var ghost *parsers.ArtifactRecord
