@@ -48,8 +48,9 @@ func ParseHeader(r io.ReaderAt, fileSize int64) (DBHeader, error) {
 		return DBHeader{}, fmt.Errorf("%w: %d", ErrBadPageSz, pageSize)
 	}
 	reserved := int(hdr[20])
-	if reserved >= pageSize-35 {
-		return DBHeader{}, fmt.Errorf("sqlitecarve: invalid reserved bytes %d", reserved)
+	// SQLite file format requires usable page size (pageSize - reserved) >= 480.
+	if pageSize-reserved < 480 {
+		return DBHeader{}, fmt.Errorf("sqlitecarve: invalid reserved bytes %d for page size %d", reserved, pageSize)
 	}
 	return DBHeader{
 		PageSize:          pageSize,

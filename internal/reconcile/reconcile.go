@@ -49,9 +49,13 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 		return rep, fmt.Errorf("reconcile: nil endpoint CaseReport")
 	}
 
-	wireBytes, err := io.ReadAll(wireStream)
+	const maxWireBytes = 256 << 20
+	wireBytes, err := io.ReadAll(io.LimitReader(wireStream, maxWireBytes+1))
 	if err != nil {
 		return rep, err
+	}
+	if len(wireBytes) > maxWireBytes {
+		return rep, fmt.Errorf("reconcile: wire OCSF stream exceeds %d-byte limit", maxWireBytes)
 	}
 
 	total, valid, failures := telemetry.VerifyOCSFChain(bytes.NewReader(wireBytes), hmacKey)

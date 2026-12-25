@@ -293,6 +293,9 @@ func assembleLeafPayload(r io.ReaderAt, fileSize int64, hdr DBHeader, page []byt
 	}
 
 	u := hdr.UsableSize
+	if u < 480 {
+		u = hdr.PageSize
+	}
 	maxLocal := u - 35
 	minLocal := ((u - 12) * 32 / 255) - 23
 	localLen := int(totalLen)
@@ -307,7 +310,7 @@ func assembleLeafPayload(r io.ReaderAt, fileSize int64, hdr DBHeader, page []byt
 		hasOverflow = true
 	}
 
-	if off2+localLen > len(page) {
+	if localLen < 0 || off2+localLen > len(page) {
 		return 0, nil, false
 	}
 	initCap := localLen

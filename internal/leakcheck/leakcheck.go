@@ -48,125 +48,144 @@ type SecretRule struct {
 }
 
 // DefaultRules covers major AI provider, cloud, VCS, payment, and auth tokens seen in 2026 agent logs.
+// Rules avoid \b on the left because "_" is a word char in RE2, which would miss tokens
+// embedded in identifiers or filenames (e.g. "KEY_ghp_...", "drop_AKIA...").
 var DefaultRules = []SecretRule{
 	{
 		Kind:      "anthropic_api_key",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\bsk-ant-(?:api03|admin01)-[A-Za-z0-9\-_]{24,}\b|\bsk-ant-[A-Za-z0-9\-_]{24,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(sk-ant-(?:api03|admin01)-[A-Za-z0-9\-_]{24,}|sk-ant-[A-Za-z0-9\-_]{24,})`),
 		MaskLen:   10,
 		RotateURL: "https://console.anthropic.com/settings/keys",
+		Group:     1,
 	},
 	{
 		Kind:      "openai_project_key",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9\-_]{24,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(sk-(?:proj|svcacct|admin)-[A-Za-z0-9\-_]{24,})`),
 		MaskLen:   10,
 		RotateURL: "https://platform.openai.com/api-keys",
+		Group:     1,
 	},
 	{
 		Kind:      "openrouter_api_key",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\bsk-or-v1-[A-Za-z0-9]{32,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(sk-or-v1-[A-Za-z0-9]{32,})`),
 		MaskLen:   10,
 		RotateURL: "https://openrouter.ai/settings/keys",
+		Group:     1,
 	},
 	{
 		Kind:      "groq_api_key",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\bgsk_[A-Za-z0-9]{32,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(gsk_[A-Za-z0-9]{32,})`),
 		MaskLen:   8,
 		RotateURL: "https://console.groq.com/keys",
+		Group:     1,
 	},
 	{
 		Kind:      "fireworks_api_key",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\bfw_[A-Za-z0-9]{20,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(fw_[A-Za-z0-9]{20,})`),
 		MaskLen:   7,
 		RotateURL: "https://fireworks.ai/account/api-keys",
+		Group:     1,
 	},
 	{
 		Kind:      "openai_api_key",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\bsk-[A-Za-z0-9]{32,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(sk-[A-Za-z0-9]{32,})`),
 		MaskLen:   7,
 		RotateURL: "https://platform.openai.com/api-keys",
+		Group:     1,
 	},
 	{
 		Kind:      "aws_access_key_id",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16})(?:[^A-Za-z0-9]|$)`),
 		MaskLen:   8,
 		RotateURL: "https://console.aws.amazon.com/iam/home#/security_credentials",
+		Group:     1,
 	},
 	{
 		Kind:      "github_fine_pat",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{30,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(github_pat_[A-Za-z0-9_]{30,})`),
 		MaskLen:   14,
 		RotateURL: "https://github.com/settings/tokens",
+		Group:     1,
 	},
 	{
 		Kind:      "github_pat",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{30,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(gh[pousr]_[A-Za-z0-9]{30,})`),
 		MaskLen:   8,
 		RotateURL: "https://github.com/settings/tokens",
+		Group:     1,
 	},
 	{
 		Kind:      "gitlab_pat",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\bglpat-[A-Za-z0-9\-_]{20,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(glpat-[A-Za-z0-9\-_]{20,})`),
 		MaskLen:   9,
 		RotateURL: "https://gitlab.com/-/user_settings/personal_access_tokens",
+		Group:     1,
 	},
 	{
 		Kind:      "google_api_key",
 		Severity:  "HIGH",
-		Regex:     regexp.MustCompile(`\bAIza[0-9A-Za-z\-_]{35}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(AIza[0-9A-Za-z\-_]{35})`),
 		MaskLen:   8,
 		RotateURL: "https://console.cloud.google.com/apis/credentials",
+		Group:     1,
 	},
 	{
 		Kind:      "huggingface_token",
 		Severity:  "HIGH",
-		Regex:     regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(hf_[A-Za-z0-9]{30,})`),
 		MaskLen:   7,
 		RotateURL: "https://huggingface.co/settings/tokens",
+		Group:     1,
 	},
 	{
 		Kind:      "stripe_live_key",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\b(?:sk|rk)_live_[A-Za-z0-9]{24,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:sk|rk)_live_[A-Za-z0-9]{24,})`),
 		MaskLen:   10,
 		RotateURL: "https://dashboard.stripe.com/apikeys",
+		Group:     1,
 	},
 	{
 		Kind:      "slack_token",
 		Severity:  "HIGH",
-		Regex:     regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z\-]{18,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(xox[baprs]-[0-9A-Za-z\-]{18,})`),
 		MaskLen:   8,
 		RotateURL: "https://api.slack.com/apps",
+		Group:     1,
 	},
 	{
 		Kind:      "npm_token",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\bnpm_[A-Za-z0-9]{32,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(npm_[A-Za-z0-9]{32,})`),
 		MaskLen:   7,
 		RotateURL: "https://www.npmjs.com/settings/~/tokens",
+		Group:     1,
 	},
 	{
 		Kind:      "pypi_token",
 		Severity:  "CRITICAL",
-		Regex:     regexp.MustCompile(`\bpypi-[A-Za-z0-9\-_]{32,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(pypi-[A-Za-z0-9\-_]{32,})`),
 		MaskLen:   8,
 		RotateURL: "https://pypi.org/manage/account/",
+		Group:     1,
 	},
 	{
 		Kind:      "sendgrid_api_key",
 		Severity:  "HIGH",
-		Regex:     regexp.MustCompile(`\bSG\.[A-Za-z0-9\-_]{16,}\.[A-Za-z0-9\-_]{24,}\b`),
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(SG\.[A-Za-z0-9\-_]{16,}\.[A-Za-z0-9\-_]{24,})`),
 		MaskLen:   7,
 		RotateURL: "https://app.sendgrid.com/settings/api_keys",
+		Group:     1,
 	},
 	{
 		Kind:      "private_key_pem",
@@ -341,6 +360,38 @@ func TotalRuleCount() int {
 	return len(DefaultRules) + len(CommunityRules)
 }
 
+func findRuleSpans(text string, re *regexp.Regexp, group int) [][2]int {
+	var out [][2]int
+	pos := 0
+	for pos < len(text) {
+		loc := re.FindStringSubmatchIndex(text[pos:])
+		if loc == nil {
+			break
+		}
+		idx := group
+		if idx*2+1 >= len(loc) || loc[idx*2] < 0 {
+			idx = 0
+		}
+		s, e := pos+loc[idx*2], pos+loc[idx*2+1]
+		if e <= pos {
+			pos++
+			continue
+		}
+		out = append(out, [2]int{s, e})
+		pos = e
+	}
+	return out
+}
+
+func findRuleMatches(text string, re *regexp.Regexp, group int) []string {
+	spans := findRuleSpans(text, re, group)
+	out := make([]string, 0, len(spans))
+	for _, sp := range spans {
+		out = append(out, text[sp[0]:sp[1]])
+	}
+	return out
+}
+
 // ScanText scans text using built-in 2026 AI-provider rules plus 218 keyword-prefiltered
 // Gitleaks (MIT) rules via a single-pass ASCII Aho-Corasick gate with Shannon entropy
 // validation, without ever returning raw secret bytes.
@@ -366,13 +417,7 @@ func ScanText(text string) []Match {
 	}
 	for _, ri := range defIdx {
 		rule := DefaultRules[ri]
-		locs := rule.Regex.FindAllStringSubmatch(text, -1)
-		for _, m := range locs {
-			idx := rule.Group
-			if idx >= len(m) {
-				idx = 0
-			}
-			sec := m[idx]
+		for _, sec := range findRuleMatches(text, rule.Regex, rule.Group) {
 			if sec == "" || isPlaceholder(sec) {
 				continue
 			}
@@ -449,15 +494,8 @@ func RedactText(text string) (string, bool) {
 	}
 	for _, ri := range defIdx {
 		rule := DefaultRules[ri]
-		for _, loc := range rule.Regex.FindAllStringSubmatchIndex(text, -1) {
-			idx := rule.Group
-			if idx*2+1 >= len(loc) || loc[idx*2] < 0 {
-				idx = 0
-			}
-			s, e := loc[idx*2], loc[idx*2+1]
-			if s >= 0 && e > s {
-				addSpan(s, e, text[s:e], 0)
-			}
+		for _, sp := range findRuleSpans(text, rule.Regex, rule.Group) {
+			addSpan(sp[0], sp[1], text[sp[0]:sp[1]], 0)
 		}
 	}
 	for _, ri := range comIdx {
@@ -900,9 +938,17 @@ func scanTextFile(agent, path string, add func(Exposure)) error {
 }
 
 func scanClaudeSettingsLocal(agent, path string, rep *Report, add func(Exposure)) error {
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxTextFileBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(b) > maxTextFileBytes {
+		return fmt.Errorf("settings file exceeds %d-byte limit", maxTextFileBytes)
 	}
 	if len(b) == 0 {
 		return nil
@@ -932,13 +978,7 @@ func scanClaudeSettingsLocal(agent, path string, rep *Report, add func(Exposure)
 			}
 			low := strings.ToLower(rule)
 			if strings.Contains(low, "curl ") || strings.Contains(low, "wget ") || strings.Contains(low, ".env") || strings.Contains(low, "rm -rf") || strings.Contains(low, "ssh ") {
-				scrubbed := rule
-				for _, r := range DefaultRules {
-					scrubbed = r.Regex.ReplaceAllString(scrubbed, "[REDACTED]")
-				}
-				for _, r := range CommunityRules {
-					scrubbed = r.Regex.ReplaceAllString(scrubbed, "[REDACTED]")
-				}
+				scrubbed, _ := RedactText(rule)
 				if len(scrubbed) > 120 {
 					scrubbed = scrubbed[:120] + "..."
 				}
