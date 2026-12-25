@@ -42,7 +42,11 @@ func CarveFreelist(r io.ReaderAt, fileSize int64, hdr DBHeader, walPages map[uin
 			}
 			out = append(out, carveFreedOrLeafPage(r, fileSize, hdr, fpage, leafNo, "freelist", walPages)...)
 		}
-		// Trunk page unused tail can also retain slack after array entries.
+		// Trunk page unused tail after the leaf-pointer array frequently retains deleted row slack.
+		slackOff := 8 + int(leafCount)*4
+		if slackOff < len(page) {
+			out = append(out, CarvePageRecordsWithEncoding(page, trunkNo, "freelist_trunk_slack", slackOff, hdr.TextEncoding)...)
+		}
 		trunkNo = nextTrunk
 	}
 	return out
@@ -52,13 +56,23 @@ func carveFreedOrLeafPage(r io.ReaderAt, fileSize int64, hdr DBHeader, page []by
 	var out []RowRecord
 	seenPayload := make(map[string]bool)
 
-	// If freed page still preserves B-Tree leaf header 0x0D, extract structured cells first.
-	if len(page) >= 12 && page[0] == 0x0D {
+	// If freed page still preserves B-Tree leaf header 0x0D (table) or 0x0A (index), extract structured cells first.
+	if len(page) >= 12 && (page[0] == 0x0D || page[0] == 0x0A) {
+		isIndex := page[0] == 0x0A
 		cellCount := int(binary.BigEndian.Uint16(page[3:5]))
 		if cellCount > 0 && cellCount < len(page)/2 && 8+cellCount*2 <= len(page) {
 			for i := 0; i < cellCount; i++ {
 				cOff := int(binary.BigEndian.Uint16(page[8+i*2 : 10+i*2]))
-				rowid, payload, ok := assembleLeafPayload(r, fileSize, hdr, page, cOff, walPages)
+				var (
+					rowid   int64
+					payload []byte
+					ok      bool
+				)
+				if isIndex {
+					payload, ok = assembleIndexPayload(r, fileSize, hdr, page, cOff, walPages)
+				} else {
+					rowid, payload, ok = assembleLeafPayload(r, fileSize, hdr, page, cOff, walPages)
+				}
 				if !ok {
 					continue
 				}

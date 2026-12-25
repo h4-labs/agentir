@@ -313,13 +313,23 @@ func carveHistoricalWALFrames(dbReader io.ReaderAt, dbSize int64, reserved int, 
 		if wf.PageNo == 1 {
 			bhdrOff = 100
 		}
-		if len(wf.Data) >= bhdrOff+12 && wf.Data[bhdrOff] == 0x0D {
+		if len(wf.Data) >= bhdrOff+12 && (wf.Data[bhdrOff] == 0x0D || wf.Data[bhdrOff] == 0x0A) {
+			isIndex := wf.Data[bhdrOff] == 0x0A
 			cellCount := int(binary.BigEndian.Uint16(wf.Data[bhdrOff+3 : bhdrOff+5]))
 			ptrOff := bhdrOff + 8
 			if cellCount > 0 && ptrOff+cellCount*2 <= len(wf.Data) {
 				for i := 0; i < cellCount; i++ {
 					cOff := int(binary.BigEndian.Uint16(wf.Data[ptrOff+i*2 : ptrOff+i*2+2]))
-					rowid, payload, ok := assembleLeafPayload(dbReader, dbSize, synthHdr, wf.Data, cOff, walSnap.Pages)
+					var (
+						rowid   int64
+						payload []byte
+						ok      bool
+					)
+					if isIndex {
+						payload, ok = assembleIndexPayload(dbReader, dbSize, synthHdr, wf.Data, cOff, walSnap.Pages)
+					} else {
+						rowid, payload, ok = assembleLeafPayload(dbReader, dbSize, synthHdr, wf.Data, cOff, walSnap.Pages)
+					}
 					if !ok {
 						continue
 					}
