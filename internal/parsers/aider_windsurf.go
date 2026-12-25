@@ -32,7 +32,7 @@ func ParseAiderAndWindsurf(root, workspace string) ([]ArtifactRecord, []Finding,
 		)
 	}
 	for _, envFile := range []string{filepath.Join(ws, ".env"), filepath.Join(root, ".env")} {
-		if b, err := os.ReadFile(envFile); err == nil {
+		if b, err := readFileBounded(envFile, 1<<20); err == nil {
 			for _, line := range strings.Split(string(b), "\n") {
 				clean := strings.TrimSpace(line)
 				if clean == "" || strings.HasPrefix(clean, "#") {
@@ -49,7 +49,9 @@ func ParseAiderAndWindsurf(root, workspace string) ([]ArtifactRecord, []Finding,
 					if !filepath.IsAbs(resolved) {
 						resolved = filepath.Join(filepath.Dir(envFile), v)
 					}
-					aiderPaths = append(aiderPaths, resolved)
+					if isWithinAnyDir(resolved, root, ws) {
+						aiderPaths = append(aiderPaths, resolved)
+					}
 				}
 			}
 		}
@@ -62,7 +64,7 @@ func ParseAiderAndWindsurf(root, workspace string) ([]ArtifactRecord, []Finding,
 			continue
 		}
 		seenAider[ap] = true
-		if b, err := os.ReadFile(ap); err == nil && len(b) > 0 {
+		if b, err := readFileBounded(ap, 16<<20); err == nil && len(b) > 0 {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
 				Timestamp:      fileModTimeRFC3339(ap),
@@ -83,7 +85,7 @@ func ParseAiderAndWindsurf(root, workspace string) ([]ArtifactRecord, []Finding,
 		filepath.Join(root, ".codeium", "windsurf", "mcp_config.json"),
 		filepath.Join(ws, ".windsurf", "mcp_config.json"),
 	} {
-		if b, err := os.ReadFile(wsCfg); err == nil && len(b) > 0 {
+		if b, err := readFileBounded(wsCfg, 16<<20); err == nil && len(b) > 0 {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
 				Timestamp:      fileModTimeRFC3339(wsCfg),

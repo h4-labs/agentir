@@ -52,7 +52,8 @@ func AuditRAGDatabase(dbPath string) ([]ArtifactRecord, []Finding) {
 			if HasHiddenUnicode(joined) {
 				reason = "hidden/bidi Unicode smuggling embedded inside local RAG memory chunk"
 			} else if m := reRAGPoison.FindString(joined); m != "" {
-				reason = "RAG memory chunk contains persistent poisoning / exfiltration payload matching " + m
+				safeM, _ := ScrubSecrets(m)
+				reason = "RAG memory chunk contains persistent poisoning / exfiltration payload matching " + Preview(safeM, 120)
 			}
 			findings = append(findings, Finding{
 				RuleID:      "AGENTIR-RAG-POISON-001",
@@ -141,7 +142,7 @@ func ParseOpenClaw(root string) ([]ArtifactRecord, []Finding, []SealedArtifact) 
 		filepath.Join(ocDir, "openclaw.json"),
 		filepath.Join(ocDir, "security.json"),
 	} {
-		if b, err := os.ReadFile(cfg); err == nil && len(b) > 0 {
+		if b, err := readFileBounded(cfg, 16<<20); err == nil && len(b) > 0 {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
 				Timestamp:      fileModTimeRFC3339(cfg),

@@ -81,6 +81,7 @@ func ParseClaudeCode(root string) ([]ArtifactRecord, []Finding) {
 				continue
 			}
 			txt, red := ScrubSecrets(entry.Display)
+			safeProj, redProj := ScrubSecrets(entry.Project)
 			ts := normalizeTimestamp(entry.Timestamp)
 			if ts == "" {
 				ts = fileModTimeRFC3339(histPath)
@@ -91,9 +92,9 @@ func ParseClaudeCode(root string) ([]ArtifactRecord, []Finding) {
 				ArtifactSource: "history.jsonl (post-30d residual)",
 				RecordType:     "prompt",
 				SessionID:      entry.SessionID,
-				CommandOrPath:  entry.Project,
+				CommandOrPath:  safeProj,
 				MessagePreview: Preview(txt, 240),
-				RedactedSecret: red,
+				RedactedSecret: red || redProj,
 				SourceFile:     histPath,
 			})
 			findings = append(findings, checkCommonTextIndicators("claude_code", histPath, txt)...)
@@ -106,7 +107,7 @@ func ParseClaudeCode(root string) ([]ArtifactRecord, []Finding) {
 		filepath.Join(claudeDir, "cache", "sync-queue.json"),
 		filepath.Join(claudeDir, "sync-queue.json"),
 	} {
-		if b, err := os.ReadFile(sq); err == nil && len(b) > 0 {
+		if b, err := readFileBounded(sq, 16<<20); err == nil && len(b) > 0 {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
 				Timestamp:      fileModTimeRFC3339(sq),
@@ -129,7 +130,7 @@ func ParseClaudeCode(root string) ([]ArtifactRecord, []Finding) {
 		filepath.Join(root, ".mcp.json"),
 		filepath.Join(root, ".claude.json"),
 	} {
-		if b, err := os.ReadFile(cfg); err == nil && len(b) > 0 {
+		if b, err := readFileBounded(cfg, 16<<20); err == nil && len(b) > 0 {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
 				Timestamp:      fileModTimeRFC3339(cfg),

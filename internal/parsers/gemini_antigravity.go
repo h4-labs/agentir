@@ -3,7 +3,6 @@ package parsers
 import (
 	"bufio"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -67,7 +66,7 @@ func ParseGeminiAndAntigravity(root string) ([]ArtifactRecord, []Finding) {
 					findings = append(findings, checkCommonTextIndicators("gemini_cli", p, txt)...)
 				}
 				_ = rc.Close()
-			} else if b, err := os.ReadFile(p); err == nil && len(b) > 0 {
+			} else if b, err := readFileBounded(p, 16<<20); err == nil && len(b) > 0 {
 				rawStr := string(b)
 				txt, red := ScrubSecrets(rawStr)
 				ts, sid, _, toolName, _ := extractJSONEventMeta(rawStr)
@@ -93,7 +92,7 @@ func ParseGeminiAndAntigravity(root string) ([]ArtifactRecord, []Finding) {
 	// Gemini Auto Memory .patch inbox
 	if patchFiles, _ := filepath.Glob(filepath.Join(geminiDir, "tmp", "*", "*.patch")); len(patchFiles) > 0 {
 		for _, pf := range patchFiles {
-			if b, err := os.ReadFile(pf); err == nil {
+			if b, err := readFileBounded(pf, 16<<20); err == nil {
 				txt, red := ScrubSecrets(string(b))
 				records = append(records, ArtifactRecord{
 					Timestamp:      fileModTimeRFC3339(pf),
@@ -115,7 +114,7 @@ func ParseGeminiAndAntigravity(root string) ([]ArtifactRecord, []Finding) {
 		filepath.Join(geminiDir, "antigravity", "mcp_config.json"),
 		filepath.Join(root, ".agents", "mcp_config.json"),
 	} {
-		if b, err := os.ReadFile(agCfg); err == nil && len(b) > 0 {
+		if b, err := readFileBounded(agCfg, 16<<20); err == nil && len(b) > 0 {
 			txt, red := ScrubSecrets(string(b))
 			var checkJSON map[string]any
 			_ = json.Unmarshal(b, &checkJSON)
@@ -134,7 +133,7 @@ func ParseGeminiAndAntigravity(root string) ([]ArtifactRecord, []Finding) {
 	}
 
 	// Gemini CLI settings.json (explicitly tagged gemini_cli, distinct from Antigravity).
-	if b, err := os.ReadFile(filepath.Join(geminiDir, "settings.json")); err == nil && len(b) > 0 {
+	if b, err := readFileBounded(filepath.Join(geminiDir, "settings.json"), 16<<20); err == nil && len(b) > 0 {
 		txt, red := ScrubSecrets(string(b))
 		records = append(records, ArtifactRecord{
 			Timestamp:      fileModTimeRFC3339(filepath.Join(geminiDir, "settings.json")),

@@ -127,7 +127,7 @@ func ParseCursor(root string) ([]ArtifactRecord, []Finding) {
 		filepath.Join(root, ".cursor", "hooks.json"),
 		filepath.Join(root, ".cursor", "mcp.json"),
 	} {
-		if b, err := os.ReadFile(cfg); err == nil {
+		if b, err := readFileBounded(cfg, 16<<20); err == nil {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
 				Timestamp:      fileModTimeRFC3339(cfg),

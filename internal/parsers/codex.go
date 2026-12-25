@@ -160,6 +160,7 @@ func ParseCodex(root string) ([]ArtifactRecord, []Finding) {
 			continue
 		}
 		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		for sc.Scan() {
 			line := sc.Bytes()
 			var entry struct {

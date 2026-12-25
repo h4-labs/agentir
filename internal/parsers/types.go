@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -94,9 +95,13 @@ func ScrubSecrets(s string) (string, bool) {
 }
 
 func HasHiddenUnicode(s string) bool {
-	for _, r := range s {
+	for i, r := range s {
+		if r == 0xFEFF && i > 0 {
+			return true
+		}
 		if (r >= 0x200B && r <= 0x200F) ||
 			(r >= 0x202A && r <= 0x202E) ||
+			(r >= 0x2060 && r <= 0x2064) ||
 			(r >= 0x2066 && r <= 0x2069) ||
 			(r >= 0xE0000 && r <= 0xE007F) {
 			return true
@@ -105,10 +110,53 @@ func HasHiddenUnicode(s string) bool {
 	return false
 }
 
+func readFileBounded(path string, maxBytes int64) ([]byte, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if st.IsDir() || st.Mode()&os.ModeSymlink != 0 || st.Size() > maxBytes {
+		return nil, os.ErrPermission
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxBytes))
+}
+
+func isWithinAnyDir(target string, bases ...string) bool {
+	absT, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	for _, b := range bases {
+		if b == "" {
+			continue
+		}
+		absB, err := filepath.Abs(b)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(absB, absT)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
+}
+
 func Preview(s string, max int) string {
 	s = strings.TrimSpace(s)
+	if max <= 3 {
+		if s == "" {
+			return ""
+		}
+		return "..."
+	}
 	runes := []rune(s)
-	if len(runes) <= max || max <= 3 {
+	if len(runes) <= max {
 		return s
 	}
 	return string(runes[:max-3]) + "..."
@@ -261,6 +309,9 @@ func extractJSONEventMeta(raw string) (ts, sid, recType, toolName, cmdOrPath str
 	}
 	if toolName != "" && (recType == "" || recType == "assistant" || recType == "response_item") {
 		recType = "tool_call"
+	}
+	if cmdOrPath != "" {
+		cmdOrPath, _ = ScrubSecrets(cmdOrPath)
 	}
 	return ts, sid, recType, toolName, cmdOrPath
 }

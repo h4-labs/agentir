@@ -71,7 +71,7 @@ func parseClineFamily(root, agentName, extensionID, mcpFileName string) ([]Artif
 
 	for _, storageDir := range collectIDEGlobalStorageDirs(root, extensionID) {
 		mcpPath := filepath.Join(storageDir, "settings", mcpFileName)
-		if b, err := os.ReadFile(mcpPath); err == nil && len(b) > 0 {
+		if b, err := readFileBounded(mcpPath, 16<<20); err == nil && len(b) > 0 {
 			txt, red := ScrubSecrets(string(b))
 			records = append(records, ArtifactRecord{
 				Timestamp:      fileModTimeRFC3339(mcpPath),
@@ -107,7 +107,7 @@ func parseClineFamily(root, agentName, extensionID, mcpFileName string) ([]Artif
 			taskID := filepath.Base(td)
 			for _, histFile := range []string{"api_conversation_history.json", "ui_messages.json"} {
 				fp := filepath.Join(td, histFile)
-				b, err := os.ReadFile(fp)
+				b, err := readFileBounded(fp, 16<<20)
 				if err != nil || len(b) == 0 {
 					continue
 				}
@@ -196,6 +196,7 @@ func parseClineMessageArray(agentName, srcName, sessionID, srcFile string, raw [
 		}
 
 		txt, red := ScrubSecrets(itemStr)
+		safeCmd, redCmd := ScrubSecrets(cmdOrPath)
 		records = append(records, ArtifactRecord{
 			Timestamp:      ts,
 			Agent:          agentName,
@@ -203,9 +204,9 @@ func parseClineMessageArray(agentName, srcName, sessionID, srcFile string, raw [
 			RecordType:     recType,
 			SessionID:      sessionID,
 			ToolName:       toolName,
-			CommandOrPath:  Preview(cmdOrPath, 160),
+			CommandOrPath:  Preview(safeCmd, 160),
 			MessagePreview: Preview(txt, 240),
-			RedactedSecret: red,
+			RedactedSecret: red || redCmd,
 			SourceFile:     srcFile,
 		})
 		for _, f := range checkCommonTextIndicators(agentName, srcFile, txt) {
