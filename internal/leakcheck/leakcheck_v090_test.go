@@ -177,3 +177,21 @@ func TestSourcegraphCommitSHANotFlaggedAndAssignedTokenFlagged(t *testing.T) {
 		t.Fatalf("expected 0 findings on benign two-line file, got %+v", rep.Keys)
 	}
 }
+
+func TestScanRootRecordsSkippedCorruptSQLite(t *testing.T) {
+	home := t.TempDir()
+	dbPath := filepath.Join(home, ".cursor", "chats", "ws", "c1", "store.db")
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, []byte("not-a-sqlite-database-at-all"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := ScanRoot(home)
+	if err != nil {
+		t.Fatalf("ScanRoot: %v", err)
+	}
+	if len(rep.SkippedTargets) == 0 {
+		t.Fatalf("expected corrupt SQLite DB to be recorded in SkippedTargets, got %+v", rep)
+	}
+}

@@ -220,23 +220,32 @@ type VacuumAction struct {
 	Note       string `json:"note"`
 }
 
+// SkippedTarget records a discovered file or SQLite DB that could not be inspected.
+type SkippedTarget struct {
+	Agent  string `json:"agent"`
+	Path   string `json:"path"`
+	Reason string `json:"reason"`
+}
+
 // Report aggregates zero-leak credential exposures across all discovered AI coding agents.
 type Report struct {
-	GeneratedAt      string         `json:"generatedAt"`
-	RootPath         string         `json:"rootPath"`
-	RepoChecked      string         `json:"repoChecked,omitempty"`
-	RulesLoaded      int            `json:"rulesLoaded"`
-	ElapsedMs        int64          `json:"elapsedMs"`
-	FilesScanned     int            `json:"filesScanned"`
-	SQLiteDBsScanned int            `json:"sqliteDbsScanned"`
-	TotalExposures   int            `json:"totalExposures"`
-	UniqueKeys       int            `json:"uniqueKeys"`
-	DeletedOnlyKeys  int            `json:"deletedOnlyKeys"`
-	ByLayer          map[string]int `json:"byLayer"`
-	Keys             []KeySummary   `json:"keys"`
-	Exposures        []Exposure     `json:"exposures"`
-	VacuumPlan       []VacuumAction `json:"vacuumPlan"`
-	PermissiveRules  []string       `json:"permissiveRules,omitempty"`
+	GeneratedAt         string          `json:"generatedAt"`
+	RootPath            string          `json:"rootPath"`
+	RepoChecked         string          `json:"repoChecked,omitempty"`
+	GitHistoryTruncated bool            `json:"gitHistoryTruncated,omitempty"`
+	RulesLoaded         int             `json:"rulesLoaded"`
+	ElapsedMs           int64           `json:"elapsedMs"`
+	FilesScanned        int             `json:"filesScanned"`
+	SQLiteDBsScanned    int             `json:"sqliteDbsScanned"`
+	SkippedTargets      []SkippedTarget `json:"skippedTargets,omitempty"`
+	TotalExposures      int             `json:"totalExposures"`
+	UniqueKeys          int             `json:"uniqueKeys"`
+	DeletedOnlyKeys     int             `json:"deletedOnlyKeys"`
+	ByLayer             map[string]int  `json:"byLayer"`
+	Keys                []KeySummary    `json:"keys"`
+	Exposures           []Exposure      `json:"exposures"`
+	VacuumPlan          []VacuumAction  `json:"vacuumPlan"`
+	PermissiveRules     []string        `json:"permissiveRules,omitempty"`
 }
 
 // Match holds a single validated, non-placeholder secret finding (internal only; never serialized raw).
@@ -449,7 +458,8 @@ func CompareWithGitRepo(rep *Report, repoDir string) error {
 	}
 
 	histFPs := make(map[string]bool)
-	logCmd := exec.Command("git", "-C", repoDir, "log", "-n", "500", "-p", "--no-color")
+	const maxGitCommits = 500
+	logCmd := exec.Command("git", "-C", repoDir, "log", "-n", fmt.Sprintf("%d", maxGitCommits+1), "-p", "--no-color")
 	logOut, err := logCmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("git log pipe: %w", err)
@@ -457,10 +467,21 @@ func CompareWithGitRepo(rep *Report, repoDir string) error {
 	if err := logCmd.Start(); err != nil {
 		return fmt.Errorf("git log start: %w", err)
 	}
+	commitCount := 0
 	sc := bufio.NewScanner(logOut)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		line := sc.Text()
+		if strings.HasPrefix(line, "commit ") {
+			commitCount++
+			if commitCount > maxGitCommits {
+				rep.GitHistoryTruncated = true
+				continue
+			}
+		}
+		if commitCount > maxGitCommits {
+			continue
+		}
 		if len(line) == 0 || (line[0] != '+' && line[0] != '-') {
 			continue
 		}
@@ -533,7 +554,17 @@ func ScanRoot(root string) (*Report, error) {
 	for _, it := range items {
 		if it.isDB {
 			rows, walSnap, cerr := sqlitecarve.ExtractAndCarve(it.path, nil)
-			if cerr != nil && !errors.Is(cerr, sqlitecarve.ErrEmptyDB) {
+			if cerr != nil {
+				if errors.Is(cerr, sqlitecarve.ErrEmptyDB) {
+					if st, serr := os.Stat(it.path); serr == nil && st.Size() == 0 {
+						continue
+					}
+				}
+				rep.SkippedTargets = append(rep.SkippedTargets, SkippedTarget{
+					Agent:  it.agent,
+					Path:   it.path,
+					Reason: cerr.Error(),
+				})
 				continue
 			}
 			rep.SQLiteDBsScanned++
@@ -617,12 +648,27 @@ func ScanRoot(root string) (*Report, error) {
 			continue
 		}
 
-		rep.FilesScanned++
 		if strings.EqualFold(filepath.Base(it.path), "settings.local.json") {
-			scanClaudeSettingsLocal(it.agent, it.path, rep, addExposure)
+			if err := scanClaudeSettingsLocal(it.agent, it.path, rep, addExposure); err != nil {
+				rep.SkippedTargets = append(rep.SkippedTargets, SkippedTarget{
+					Agent:  it.agent,
+					Path:   it.path,
+					Reason: err.Error(),
+				})
+			} else {
+				rep.FilesScanned++
+			}
 			continue
 		}
-		scanTextFile(it.agent, it.path, addExposure)
+		if err := scanTextFile(it.agent, it.path, addExposure); err != nil {
+			rep.SkippedTargets = append(rep.SkippedTargets, SkippedTarget{
+				Agent:  it.agent,
+				Path:   it.path,
+				Reason: err.Error(),
+			})
+		} else {
+			rep.FilesScanned++
+		}
 	}
 
 	buildKeySummaries(rep)
@@ -654,10 +700,10 @@ func mapSQLiteLayer(src string, deleted bool) string {
 	}
 }
 
-func scanTextFile(agent, path string, add func(Exposure)) {
+func scanTextFile(agent, path string, add func(Exposure)) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return
+		return err
 	}
 	defer f.Close()
 	// Scan normal lines individually (prevents cross-line keyword contamination
@@ -718,15 +764,21 @@ func scanTextFile(agent, path string, add func(Exposure)) {
 			if errors.Is(rerr, bufio.ErrBufferFull) {
 				continue
 			}
-			return
+			if errors.Is(rerr, io.EOF) {
+				return nil
+			}
+			return rerr
 		}
 	}
 }
 
-func scanClaudeSettingsLocal(agent, path string, rep *Report, add func(Exposure)) {
+func scanClaudeSettingsLocal(agent, path string, rep *Report, add func(Exposure)) error {
 	b, err := os.ReadFile(path)
-	if err != nil || len(b) == 0 {
-		return
+	if err != nil {
+		return err
+	}
+	if len(b) == 0 {
+		return nil
 	}
 	allowFPs := make(map[string]bool)
 	var cfg struct {
@@ -780,6 +832,7 @@ func scanClaudeSettingsLocal(agent, path string, rep *Report, add func(Exposure)
 			SourceFile:  path,
 		})
 	}
+	return nil
 }
 
 func buildKeySummaries(rep *Report) {

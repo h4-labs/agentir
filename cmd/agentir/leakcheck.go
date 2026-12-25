@@ -50,23 +50,34 @@ func runLeakCheck(args []string) int {
 		rendered = string(b)
 	case "attest":
 		verdict := "CLEAN"
-		if rep.UniqueKeys > 0 {
-			verdict = "EXPOSURES_REMAIN"
+		switch {
+		case rep.UniqueKeys > 0 || len(rep.PermissiveRules) > 0:
+			verdict = "NON_CLEAN"
+		case (rep.FilesScanned == 0 && rep.SQLiteDBsScanned == 0) || len(rep.SkippedTargets) > 0 || rep.GitHistoryTruncated:
+			verdict = "INCOMPLETE"
+		}
+		fps := make([]string, 0, len(rep.Keys))
+		for _, k := range rep.Keys {
+			fps = append(fps, k.Fingerprint)
 		}
 		att := map[string]any{
-			"schema":           "agentir.leakcheck.attestation/v1",
-			"version":          version,
-			"generatedAt":      rep.GeneratedAt,
-			"rootPath":         rep.RootPath,
-			"repoChecked":      rep.RepoChecked,
-			"rulesLoaded":      rep.RulesLoaded,
-			"filesScanned":     rep.FilesScanned,
-			"sqliteDbsScanned": rep.SQLiteDBsScanned,
-			"uniqueKeys":       rep.UniqueKeys,
-			"deletedOnlyKeys":  rep.DeletedOnlyKeys,
-			"vacuumPending":    len(rep.VacuumPlan),
-			"clean":            rep.UniqueKeys == 0,
-			"verdict":          verdict,
+			"schema":              "agentir.leakcheck.attestation/v1",
+			"version":             version,
+			"generatedAt":         rep.GeneratedAt,
+			"rootPath":            rep.RootPath,
+			"repoChecked":         rep.RepoChecked,
+			"gitHistoryTruncated": rep.GitHistoryTruncated,
+			"rulesLoaded":         rep.RulesLoaded,
+			"filesScanned":        rep.FilesScanned,
+			"sqliteDbsScanned":    rep.SQLiteDBsScanned,
+			"skippedTargetCount":  len(rep.SkippedTargets),
+			"uniqueKeys":          rep.UniqueKeys,
+			"deletedOnlyKeys":     rep.DeletedOnlyKeys,
+			"permissiveRuleCount": len(rep.PermissiveRules),
+			"fingerprints":        fps,
+			"vacuumPending":       len(rep.VacuumPlan),
+			"clean":               verdict == "CLEAN",
+			"verdict":             verdict,
 		}
 		b, err := json.MarshalIndent(att, "", "  ")
 		if err != nil {
