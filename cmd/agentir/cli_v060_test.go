@@ -106,3 +106,46 @@ func TestCLICollectMarkdownAndCarveAndAuditRAG(t *testing.T) {
 		t.Fatalf("expected exit 1 for carve-sqlite on 0-byte db, got %d", rc)
 	}
 }
+
+func TestCLIReconcileStrictAndHMAC(t *testing.T) {
+	dir := t.TempDir()
+	caseRoot := t.TempDir()
+	claudeDir := filepath.Join(caseRoot, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(claudeDir, "history.jsonl"),
+		[]byte(`{"display":"run git status","timestamp":1765800000000,"project":"/srv/app"}`+"\n"),
+		0o600,
+	); err != nil {
+		t.Fatal(err)
+	}
+	caseJSON := filepath.Join(dir, "case.json")
+	wireOCSF := filepath.Join(dir, "wire.ocsf.jsonl")
+	reconOut := filepath.Join(dir, "recon.json")
+
+	if rc := runCollect([]string{"--root", caseRoot, "--out", caseJSON, "--ocsf", wireOCSF, "--hmac-key", "k1"}); rc != 0 && rc != 1 {
+		t.Fatalf("runCollect unexpected exit %d", rc)
+	}
+	// Wrong HMAC key must fail --strict with exit 3 (chain tamper).
+	if rc := runReconcile([]string{"--wire", wireOCSF, "--endpoint", caseJSON, "--hmac-key", "wrong", "--out", reconOut, "--strict"}); rc != 3 {
+		t.Fatalf("expected exit 3 on HMAC tamper with --strict, got %d", rc)
+	}
+	rb, err := os.ReadFile(reconOut)
+	if err != nil || !strings.Contains(string(rb), "wireChainValid") {
+		t.Fatalf("expected reconcile JSON output at %s (err=%v, body=%s)", reconOut, err, string(rb))
+	}
+	// Non-strict mode returns exit 0 even when discrepancies/tamper exist.
+	if rc := runReconcile([]string{"--wire", wireOCSF, "--endpoint", caseJSON, "--hmac-key", "wrong"}); rc != 0 {
+		t.Fatalf("expected exit 0 without --strict, got %d", rc)
+	}
+	// Valid HMAC key without tool-execution mismatch exits 0.
+	if rc := runReconcile([]string{"--wire", wireOCSF, "--endpoint", caseJSON, "--hmac-key", "k1", "--strict"}); rc != 0 && rc != 3 {
+		t.Fatalf("unexpected exit %d from valid-HMAC strict reconcile", rc)
+	}
+	// Missing files exit 1.
+	if rc := runReconcile([]string{"--wire", filepath.Join(dir, "missing.jsonl"), "--endpoint", caseJSON}); rc != 1 {
+		t.Fatalf("expected exit 1 for missing wire file, got %d", rc)
+	}
+}

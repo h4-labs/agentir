@@ -101,6 +101,8 @@ Raw data: [`headtohead_2026-12-23.json`](../bench/results/headtohead_2026-12-23.
 | `agentir leakcheck` | `windows/amd64` | 13.8 ms | 14.9 ms | **5/5** | **0/2** | **NO** | HIT | **HIT** | HIT | HIT |
 | `betterleaks 2.0.3 auto --redact` | `windows/amd64` | 89.6 ms | 98.5 ms | 2/5 | 0/2 | NO | MISS | MISS | MISS | HIT |
 
+*Hardened `2026-12-25` re-run (`a80b6df`, `i9-12900`, 10 runs):* `agentir leakcheck` measured `15.0 ms` median (`16.4 ms` p95) on WSL1 and `15.3 ms` (`16.1 ms` p95) on native Windows (`5/5` TP, `0/2` FP, zero raw secrets); `betterleaks 2.0.3` measured `89.2 ms` (`106.0 ms` p95, `2/5` TP, `0/2` FP). Raw JSON/CSVs above remain the unmodified `2026-12-23` snapshot.
+
 *Caveat:* `betterleaks 2.0.3` was invoked with default flags (`auto --no-banner --redact --output <file>`) without custom rules; it cleanly skipped the placeholder key and printed zero raw secrets, catching `claude_allow` and `opencode_persist_j`, while missing the two deleted `state.vscdb` rows and the `AKIA` key inside the orphan `-wal`.
 
 ## Root Causes Fixed by This Benchmark
@@ -117,7 +119,7 @@ Before adding `internal/leakcheck/prefilter.go` (a single-pass ASCII-lowercased 
 
 | Benchmark / Suite | Before | After (`prefilter.go`) | Speedup |
 |---|---:|---:|---:|
-| `BenchmarkScanTextClean256KiB` | `62.29 ms/op` (`4.16 MB/s`, `242 B/op`) | **`0.50 ms/op` (`516.36 MB/s`, `0 B/op`, `0 allocs/op`)** | **`124×`** |
+| `BenchmarkScanTextClean256KiB` | `62.29 ms/op` (`4.16 MB/s`, `242 B/op`) | **`0.50 ms/op` (`516.36 MB/s` Dec 23 / `531.28 MB/s` Dec 25, `0 B/op`, `0 allocs/op`)** | **`124×`** |
 | `BenchmarkScanTextWithSecret` | `2.35 ms/op` (`3.52 MB/s`, `11,616 B/op`) | **`0.13 ms/op` (`64.65 MB/s`, `2,196 B/op`)** | **`18.4×`** |
 | `go test -race ./internal/leakcheck` (incl. 34 MiB tail test) | `98.18 s` | **`2.11 s`** | **`46.5×`** |
 

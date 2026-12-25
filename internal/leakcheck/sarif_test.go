@@ -25,7 +25,7 @@ func TestReportToSARIF(t *testing.T) {
 			SourceFile:  filepath.Join(root, ".claude", "history.jsonl"),
 		}},
 	}
-	b, err := rep.ToSARIF("0.8.1")
+	b, err := rep.ToSARIF("0.9.0")
 	if err != nil {
 		t.Fatalf("ToSARIF: %v", err)
 	}

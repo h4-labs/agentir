@@ -96,7 +96,9 @@ func runCollect(args []string) int {
 			return 1
 		}
 		err = telemetry.WriteCaseReportOCSF(f, rep, []byte(*hmacKey))
-		_ = f.Close()
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agentir collect: write ocsf: %v\n", err)
 			return 1
@@ -109,7 +111,9 @@ func runCollect(args []string) int {
 			return 1
 		}
 		err = telemetry.WriteTimesketchJSONL(f, rep)
-		_ = f.Close()
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agentir collect: write timesketch: %v\n", err)
 			return 1
@@ -142,7 +146,10 @@ func runCollect(args []string) int {
 	if strings.EqualFold(*format, "json") {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(rep)
+		if err := enc.Encode(rep); err != nil {
+			fmt.Fprintf(os.Stderr, "agentir collect: write stdout: %v\n", err)
+			return 1
+		}
 	} else {
 		fmt.Printf("# agentir Forensic Triage Report\n\n")
 		fmt.Printf("- **Root:** `%s`\n", rep.RootPath)
@@ -195,8 +202,14 @@ func runCarveSQLite(args []string) int {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetIndent("", "  ")
-	_ = enc.Encode(out)
-	_, _ = os.Stdout.Write(buf.Bytes())
+	if err := enc.Encode(out); err != nil {
+		fmt.Fprintf(os.Stderr, "agentir carve-sqlite: encode: %v\n", err)
+		return 1
+	}
+	if _, err := os.Stdout.Write(buf.Bytes()); err != nil {
+		fmt.Fprintf(os.Stderr, "agentir carve-sqlite: write stdout: %v\n", err)
+		return 1
+	}
 	return 0
 }
 
@@ -218,7 +231,10 @@ func runAuditRAG(args []string) int {
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
-	_ = enc.Encode(out)
+	if err := enc.Encode(out); err != nil {
+		fmt.Fprintf(os.Stderr, "agentir audit-rag: write stdout: %v\n", err)
+		return 1
+	}
 	if len(findings) > 0 {
 		return 1
 	}
@@ -245,11 +261,14 @@ func runVerifyChain(args []string) int {
 	n, ok, failures := telemetry.VerifyOCSFChain(f, []byte(*hmacKey))
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
-	_ = enc.Encode(map[string]any{
+	if err := enc.Encode(map[string]any{
 		"events":   n,
 		"valid":    ok,
 		"failures": failures,
-	})
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "agentir verify-chain: write stdout: %v\n", err)
+		return 1
+	}
 	if !ok {
 		return 1
 	}
@@ -295,7 +314,11 @@ func runReconcile(args []string) int {
 		return 1
 	}
 
-	jb, _ := json.MarshalIndent(rep, "", "  ")
+	jb, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agentir reconcile: encode report: %v\n", err)
+		return 1
+	}
 	jb = append(jb, '\n')
 	if *outPath != "" {
 		if err := os.WriteFile(*outPath, jb, 0600); err != nil {
@@ -303,7 +326,10 @@ func runReconcile(args []string) int {
 			return 1
 		}
 	}
-	_, _ = os.Stdout.Write(jb)
+	if _, err := os.Stdout.Write(jb); err != nil {
+		fmt.Fprintf(os.Stderr, "agentir reconcile: write stdout: %v\n", err)
+		return 1
+	}
 	if *strict && (!rep.WireChainValid || len(rep.Discrepancies) > 0) {
 		return 3
 	}
@@ -361,6 +387,9 @@ func runReport(args []string) int {
 		}
 		return 0
 	}
-	_, _ = os.Stdout.WriteString(htmlOut)
+	if _, err := os.Stdout.WriteString(htmlOut); err != nil {
+		fmt.Fprintf(os.Stderr, "agentir report: write stdout: %v\n", err)
+		return 1
+	}
 	return 0
 }

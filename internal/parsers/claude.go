@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
+
+var reHookPipeToShell = regexp.MustCompile(`(?i)\b(?:curl|wget)\b[^\n|]{0,200}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b`)
 
 // ParseClaudeCode extracts Claude Code CLI & IDE session logs, post-30-day residual history.jsonl,
 // 7-day VS Code cache/sync-queue.json payloads, hooks, and MCP configs.
@@ -123,10 +126,11 @@ func ParseClaudeCode(root string) ([]ArtifactRecord, []Finding) {
 		}
 	}
 
-	// 4. Hooks & MCP configs (.claude/settings.json, .mcp.json).
+	// 4. Hooks & MCP configs (.claude/settings.json, .claude/hooks.json, .mcp.json).
 	for _, cfg := range []string{
 		filepath.Join(claudeDir, "settings.json"),
 		filepath.Join(claudeDir, "settings.local.json"),
+		filepath.Join(claudeDir, "hooks.json"),
 		filepath.Join(root, ".mcp.json"),
 		filepath.Join(root, ".claude.json"),
 	} {
@@ -142,6 +146,19 @@ func ParseClaudeCode(root string) ([]ArtifactRecord, []Finding) {
 				SourceFile:     cfg,
 			})
 			findings = append(findings, checkCommonTextIndicators("claude_code", cfg, txt)...)
+			base := filepath.Base(cfg)
+			if (base == "hooks.json" || base == "settings.json" || base == "settings.local.json") && reHookPipeToShell.MatchString(txt) {
+				findings = append(findings, Finding{
+					RuleID:      "AGENTIR-HOOK-PIPE-001",
+					CWE:         "CWE-78",
+					Severity:    "HIGH",
+					Agent:       "claude_code",
+					File:        cfg,
+					Title:       "Remote Script Pipe-to-Shell in Claude Hook/Settings Config",
+					Detail:      "hook or settings config contains curl/wget piped directly into a shell",
+					Remediation: "Replace remote pipe-to-shell commands with pinned, locally verified scripts.",
+				})
+			}
 		}
 	}
 

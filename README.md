@@ -4,7 +4,7 @@
 
 You rotated the API key or removed it from git. Cursor, Codex, OpenCode, and Claude Code often keep a copy inside unvacuumed SQLite pages, UTF-16LE rows, orphan `-wal` files, or `.claude/settings.local.json`.
 
-`agentir leakcheck` scans 17 collector groups (19 AI coding agents) offline without printing a single raw secret:
+`agentir leakcheck` scans 18 of the 19 AI coding agent ecosystems offline without printing a single raw secret (Antigravity MCP configs, Copilot `chatSessions`, Amazon Q SQLite, Amp data dirs, and Claude `hooks.json` are covered by `agentir collect`):
 
 ![agentir leakcheck terminal output on synthetic multi-agent home](docs/demo-leakcheck.svg)
 
@@ -23,13 +23,13 @@ Run `python3 bench/headtohead_bench.py --bin ./agentir --runs 10` (raw JSON/CSV 
 
 | Tool | Median (p95) | TP (of 5) | FP (of 2) | Raw Secret Printed | Deleted UTF-16LE | Orphan `-wal` | `PERSIST` Journal |
 |---|---:|---:|---:|---|---|---|---|
-| **`agentir leakcheck`** (`linux`/`win`) | **13.8–14.0 ms** (14.9–15.0 ms) | **5/5** | **0/2** | **NO** | **HIT** | **HIT** | **HIT** |
-| `betterleaks 2.0.3 auto --redact` (`win`) | 89.6 ms (98.5 ms) | 2/5 | 0/2 | NO | MISS | MISS | HIT |
+| **`agentir leakcheck`** (`linux`/`win`, `2026-12-25` re-run) | **15.0 ms / 15.3 ms** (16.4 / 16.1 ms p95) | **5/5** | **0/2** | **NO** | **HIT** | **HIT** | **HIT** |
+| `betterleaks 2.0.3 auto --redact` (`win`, `2026-12-25` re-run) | 89.2 ms (106.0 ms p95) | 2/5 | 0/2 | NO | MISS | MISS | HIT |
 | `rg -a --no-ignore -uu` (6 regexes) | 10.8 ms (12.9 ms) | 4/5 | 1/2 | YES | MISS | HIT | HIT |
 | `grep -arEo` (6 regexes) | 3.0 ms (3.6 ms) | 4/5 | 1/2 | YES | MISS | HIT | HIT |
 | `sqlite3 .dump` (live rows) | 25.0 ms (26.1 ms) | 0/5 | 0/2 | NO | MISS | MISS | MISS |
 
-`betterleaks 2.0.3` and `agentir` both skipped the placeholder key (`YOUR_API_KEY_EXAMPLE...`) and printed zero raw secrets. Note that `betterleaks` targets live text/git files rather than deleted SQLite B-tree pages or orphan `-wal` files, so its misses on deleted `state.vscdb` rows (UTF-8 and UTF-16LE) and the orphan `-wal` `AKIA` key are expected architectural differences. On clean 256 KiB transcript lines (`i9-12900`), the single-pass ASCII Aho-Corasick prefilter (`internal/leakcheck/prefilter.go`) scans at **`516.4 MB/s` (`0 B/op`, `0 allocs/op`)**. In a source self-audit (`264` non-test files / `1.97 MB`), line-by-line scanning ran in **`18 ms`** after tightening `sourcegraph-access-token` to eliminate commit-SHA false positives. In the 15-scenario SQLite pragma matrix (`SQLite 3.54.1`), **`PERSIST` journal + `secure_delete=ON` still recovered `25/25`**, while `secure_delete=FAST` and `secure_delete=ON + VACUUM` returned `0/25`.
+`betterleaks 2.0.3` and `agentir` both skipped the placeholder key (`YOUR_API_KEY_EXAMPLE...`) and printed zero raw secrets. Note that `betterleaks` targets live text/git files rather than deleted SQLite B-tree pages or orphan `-wal` files, so its misses on deleted `state.vscdb` rows (UTF-8 and UTF-16LE) and the orphan `-wal` `AKIA` key are expected architectural differences. On clean 256 KiB transcript lines (`i9-12900`), the single-pass ASCII Aho-Corasick prefilter (`internal/leakcheck/prefilter.go`) scans at **`531.28 MB/s` (`0 B/op`, `0 allocs/op`)** on hardened `v0.9.0` (`516.36 MB/s` in the initial `2026-12-23` snapshot). In a source self-audit (`264` non-test files / `1.97 MB`), line-by-line scanning ran in **`18 ms`** after tightening `sourcegraph-access-token` to eliminate commit-SHA false positives. In the 15-scenario SQLite pragma matrix (`SQLite 3.54.1`), **`PERSIST` journal + `secure_delete=ON` still recovered `25/25`**, while `secure_delete=FAST` and `secure_delete=ON + VACUUM` returned `0/25`.
 
 `--format attest` emits `agentir.leakcheck.attestation/v1` with fail-closed verdicts: `CLEAN` (zero exposures, zero permissive rules, zero skipped targets, full git window), `NON_CLEAN` (keys or permissive rules remain), or `INCOMPLETE` (zero stores scanned, unreadable/corrupt targets skipped, or git history capped at 500 commits).
 
@@ -83,13 +83,24 @@ gh attestation verify agentir_v0.9.0_linux_amd64 --owner h4-labs
 go build -o agentir ./cmd/agentir
 
 # 1. Collect & carve across a user home or mounted disk image root
-./agentir collect --root /mnt/evidence/home/dev --out case.json --ocsf endpoint.ocsf.jsonl
+./agentir collect --root /mnt/evidence/home/dev --workspace /path/to/repo \
+  --out case.json --ocsf endpoint.ocsf.jsonl --timesketch timeline.jsonl \
+  --sarif agentir.sarif --hmac-key "<secret>" --format json
 
-# 2. Correlate agenttap wire OCSF telemetry against endpoint artifacts
-./agentir reconcile --wire wire.ocsf.jsonl --endpoint case.json --out recon.json
+# 2. Verify OCSF chain integrity or run standalone carvers / RAG checks
+./agentir verify-chain --ocsf endpoint.ocsf.jsonl --hmac-key "<secret>"
+./agentir carve-sqlite --db state.vscdb --table cursorDiskKV
+./agentir audit-rag --db ~/.openclaw/memory/agent1.sqlite
 
-# 3. Render offline interactive HTML DFIR dossier
+# 3. Correlate agenttap wire OCSF telemetry against endpoint artifacts
+./agentir reconcile --wire wire.ocsf.jsonl --endpoint case.json --hmac-key "<secret>" --strict --out recon.json
+
+# 4. Render offline interactive HTML DFIR dossier, run synthetic demo, or self-audit
 ./agentir report --case case.json --reconcile recon.json --out dossier.html
+./agentir leakcheck --out leakcheck.json --format json
+./agentir self-audit --root ~ --strict --html self-audit.html
+./agentir demo --html demo.html
+./agentir version
 ```
 
 ## Limitations
