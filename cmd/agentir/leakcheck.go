@@ -19,6 +19,13 @@ func runLeakCheck(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	fmtLow := strings.ToLower(strings.TrimSpace(*format))
+	switch fmtLow {
+	case "", "text", "markdown", "md", "json", "sarif", "attest":
+	default:
+		fmt.Fprintf(os.Stderr, "agentir leakcheck: invalid --format %q (expected text, markdown, json, sarif, or attest)\n", *format)
+		return 2
+	}
 
 	rep, err := leakcheck.ScanRoot(*root)
 	if err != nil {
@@ -87,8 +94,11 @@ func runLeakCheck(args []string) int {
 		rendered = string(b) + "\n"
 	case "markdown", "md":
 		rendered = renderLeakCheckMarkdown(rep)
-	default:
+	case "text", "":
 		rendered = renderLeakCheckText(rep)
+	default:
+		fmt.Fprintf(os.Stderr, "agentir leakcheck: invalid --format %q (expected text, markdown, json, sarif, or attest)\n", *format)
+		return 2
 	}
 
 	if *outPath != "" {
@@ -154,10 +164,17 @@ func renderLeakCheckText(rep *leakcheck.Report) string {
 	return b.String()
 }
 
+func escMDCell(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "`", "'")
+	return strings.ReplaceAll(s, "|", "\\|")
+}
+
 func renderLeakCheckMarkdown(rep *leakcheck.Report) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# agentir leakcheck Report\n\n")
-	fmt.Fprintf(&b, "- **Root:** `%s`\n", rep.RootPath)
+	fmt.Fprintf(&b, "- **Root:** `%s`\n", escMDCell(rep.RootPath))
 	fmt.Fprintf(&b, "- **Scanned:** %d text files, %d SQLite DBs (%d ms)\n", rep.FilesScanned, rep.SQLiteDBsScanned, rep.ElapsedMs)
 	fmt.Fprintf(&b, "- **Unique Keys:** **%d** (**%d** total exposures, **%d** deleted/sidecar-only)\n\n",
 		rep.UniqueKeys, rep.TotalExposures, rep.DeletedOnlyKeys)
@@ -167,7 +184,7 @@ func renderLeakCheckMarkdown(rep *leakcheck.Report) string {
 		b.WriteString("|---|---|---|---|---:|---|---|\n")
 		for _, k := range rep.Keys {
 			fmt.Fprintf(&b, "| %s | `%s` | `%s` | `%s` | %d | `%s` | %s |\n",
-				k.Severity, k.Kind, k.Fingerprint, k.Mask, k.Count, strings.Join(k.Layers, ", "), k.RotateURL)
+				escMDCell(k.Severity), escMDCell(k.Kind), escMDCell(k.Fingerprint), escMDCell(k.Mask), k.Count, escMDCell(strings.Join(k.Layers, ", ")), escMDCell(k.RotateURL))
 		}
 	}
 	if len(rep.VacuumPlan) > 0 {
