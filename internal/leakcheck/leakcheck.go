@@ -540,7 +540,7 @@ func CompareWithGitRepo(rep *Report, repoDir string) error {
 	}
 
 	headFPs := make(map[string]bool)
-	grepCmd := exec.Command("git", "-C", repoDir, "grep", "-I", "-h", "-e", ".")
+	grepCmd := exec.Command("git", "-C", repoDir, "grep", "--no-textconv", "-I", "-h", "-e", ".")
 	grepOut, err := grepCmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("git grep pipe: %w", err)
@@ -570,7 +570,7 @@ func CompareWithGitRepo(rep *Report, repoDir string) error {
 
 	histFPs := make(map[string]bool)
 	const maxGitCommits = 500
-	logCmd := exec.Command("git", "-C", repoDir, "log", "-n", fmt.Sprintf("%d", maxGitCommits+1), "-p", "--no-color")
+	logCmd := exec.Command("git", "-C", repoDir, "log", "-n", fmt.Sprintf("%d", maxGitCommits+1), "-p", "--no-color", "--no-ext-diff", "--no-textconv")
 	logOut, err := logCmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("git log pipe: %w", err)
