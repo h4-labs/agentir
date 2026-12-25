@@ -54,6 +54,7 @@ func ParseTrae(root string) ([]ArtifactRecord, []Finding) {
 		filepath.Join(root, "Library", "Application Support", "Trae", "User", "settings.json"),
 		filepath.Join(root, ".config", "Trae", "User", "settings.json"),
 		filepath.Join(root, "AppData", "Roaming", "Trae", "logs", "*", "*.log"),
+		filepath.Join(root, "Library", "Application Support", "Trae", "logs", "*", "*.log"),
 		filepath.Join(root, ".config", "Trae", "logs", "*", "*.log"),
 	)...)
 
