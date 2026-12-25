@@ -1171,6 +1171,7 @@ func discoverTargets(root string) []targetItem {
 	add("claude_code", filepath.Join(root, ".claude", "cache", "sync-queue.json"), false)
 	add("claude_code", filepath.Join(root, ".claude", "settings.json"), false)
 	add("claude_code", filepath.Join(root, ".claude", "settings.local.json"), false)
+	add("claude_code", filepath.Join(root, ".claude", "hooks.json"), false)
 	add("claude_code", filepath.Join(root, ".claude.json"), false)
 	add("claude_code", filepath.Join(root, ".mcp.json"), false)
 
@@ -1216,12 +1217,28 @@ func discoverTargets(root string) []targetItem {
 		add("roo_code", filepath.Join(ide, "rooveterinaryinc.roo-cline", "settings", "mcp_settings.json"), false)
 	}
 
-	// Copilot, Gemini, Kiro, Trae, Amazon Q, Goose, Continue, Amp, Zed, Windsurf, OpenClaw
+	// Copilot, Gemini, Antigravity, Kiro, Trae, Amazon Q, Goose, Continue, Amp, Zed, Windsurf, OpenClaw
 	addGlob("copilot", filepath.Join(root, ".copilot", "session-state", "*", "*.jsonl"), false)
 	add("copilot", filepath.Join(root, ".copilot", "mcp-config.json"), false)
 	add("copilot", filepath.Join(root, ".vscode", "mcp.json"), false)
+	for _, codeRoot := range []string{
+		filepath.Join(root, ".config", "Code", "User"),
+		filepath.Join(root, "Library", "Application Support", "Code", "User"),
+		filepath.Join(root, "AppData", "Roaming", "Code", "User"),
+	} {
+		addGlob("copilot", filepath.Join(codeRoot, "workspaceStorage", "*", "chatSessions", "*.json"), false)
+		addGlob("copilot", filepath.Join(codeRoot, "globalStorage", "github.copilot-chat", "*.json"), false)
+		addGlob("copilot", filepath.Join(codeRoot, "globalStorage", "github.copilot-chat", "*", "*.json"), false)
+	}
 	addGlob("gemini_cli", filepath.Join(root, ".gemini", "tmp", "*", "chats", "*.json"), false)
 	add("gemini_cli", filepath.Join(root, ".gemini", "settings.json"), false)
+	for _, agCfg := range []string{
+		filepath.Join(root, ".gemini", "config", "mcp_config.json"),
+		filepath.Join(root, ".gemini", "antigravity", "mcp_config.json"),
+		filepath.Join(root, ".agents", "mcp_config.json"),
+	} {
+		add("antigravity", agCfg, false)
+	}
 	add("kiro", filepath.Join(root, ".kiro", "settings", "mcp.json"), false)
 	for _, kDB := range []string{
 		filepath.Join(root, "AppData", "Roaming", "Kiro", "User", "globalStorage", "state.vscdb"),
@@ -1240,6 +1257,15 @@ func discoverTargets(root string) []targetItem {
 	}
 	addGlob("amazonq", filepath.Join(root, ".aws", "amazonq", "*.json"), false)
 	addGlob("amazonq", filepath.Join(root, ".aws", "amazonq", "history", "*"), false)
+	for _, qDir := range []string{
+		filepath.Join(root, ".local", "share", "amazon-q"),
+		filepath.Join(root, "Library", "Application Support", "amazon-q"),
+		filepath.Join(root, "AppData", "Local", "amazon-q"),
+		filepath.Join(root, ".aws", "amazonq"),
+	} {
+		add("amazonq", filepath.Join(qDir, "data.sqlite3"), true)
+		addGlob("amazonq", filepath.Join(qDir, "*.db"), true)
+	}
 	for _, gd := range []string{
 		filepath.Join(root, ".config", "goose"),
 		filepath.Join(root, "AppData", "Roaming", "Block", "goose", "config"),
@@ -1260,6 +1286,14 @@ func discoverTargets(root string) []targetItem {
 	add("continue", filepath.Join(root, ".continue", "config.json"), false)
 	add("continue", filepath.Join(root, ".continue", "config.yaml"), false)
 	addGlob("amp", filepath.Join(root, ".config", "amp", "*.json"), false)
+	for _, ampDir := range []string{
+		filepath.Join(root, ".local", "share", "amp"),
+		filepath.Join(root, "AppData", "Local", "amp"),
+	} {
+		addGlob("amp", filepath.Join(ampDir, "*.json"), false)
+		addGlob("amp", filepath.Join(ampDir, "*.jsonl"), false)
+		addGlob("amp", filepath.Join(ampDir, "threads", "*.json"), false)
+	}
 	addGlob("aider", filepath.Join(root, ".aider*.history*"), false)
 	add("aider", filepath.Join(root, ".aider.conf.yml"), false)
 	for _, zdir := range []string{

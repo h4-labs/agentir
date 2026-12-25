@@ -4,7 +4,7 @@
 
 You rotated the API key or removed it from git. Cursor, Codex, OpenCode, and Claude Code often keep a copy inside unvacuumed SQLite pages, UTF-16LE rows, orphan `-wal` files, or `.claude/settings.local.json`.
 
-`agentir leakcheck` scans 18 of the 19 AI coding agent ecosystems offline without printing a single raw secret (Antigravity MCP configs, Copilot `chatSessions`, Amazon Q SQLite, Amp data dirs, and Claude `hooks.json` are covered by `agentir collect`):
+`agentir leakcheck` scans all 17 collector groups (19 AI coding agents, including Antigravity MCP configs, Claude `hooks.json`, Copilot `chatSessions`, Amazon Q SQLite, and Amp data dirs) offline without printing a single raw secret:
 
 ![agentir leakcheck terminal output on synthetic multi-agent home](docs/demo-leakcheck.svg)
 
