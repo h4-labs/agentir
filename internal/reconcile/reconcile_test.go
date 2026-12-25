@@ -179,4 +179,54 @@ func TestReconcile_CountMismatchAndWordBoundary(t *testing.T) {
 	if containsWordBoundary("exec_cmd_v2", "exec_cmd") {
 		t.Fatal("expected word-boundary rejection for 'exec_cmd' prefix of 'exec_cmd_v2'")
 	}
+	if containsWordBoundary("x", "") || containsWordBoundary("", "abc") {
+		t.Fatal("expected false for empty needle or shorter haystack")
+	}
+}
+
+func TestReconcile_BlockedWireCallExecutedOnDiskIsShadowBypass(t *testing.T) {
+	key := []byte("reconcile-hmac-key")
+	var buf bytes.Buffer
+	ow := telemetry.NewOCSFWriter(&buf, key)
+	ev := telemetry.OCSFEvent{
+		Time:         time.Now().UTC().UnixMilli(),
+		TimeISO:      time.Now().UTC().Format(time.RFC3339),
+		ClassUID:     2004,
+		ClassName:    "Detection Finding",
+		CategoryUID:  2,
+		ActivityName: "mcp.tools_call",
+		SeverityID:   5,
+		Severity:     "Critical",
+		Action:       "Blocked",
+		MCP: telemetry.OCSFMCPContext{
+			EventType: "mcp.tool_call",
+			Transport: "streamable_http",
+			Direction: "client->server",
+			Method:    "tools/call",
+			ToolName:  "shell_exec",
+			SessionID: "sess-1",
+			Blocked:   true,
+		},
+	}
+	if err := ow.WriteEvent(ev); err != nil {
+		t.Fatal(err)
+	}
+	ep := &parsers.CaseReport{
+		Records: []parsers.ArtifactRecord{
+			{Agent: "codex", ToolName: "shell_exec", SourceFile: "rollout-bypass.jsonl"},
+		},
+	}
+	rep, err := Reconcile(bytes.NewReader(buf.Bytes()), key, ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sawBypass := false
+	for _, d := range rep.Discrepancies {
+		if d.RuleID == "RECON-SHADOW-001" && d.ToolName == "shell_exec" && strings.Contains(d.Detail, "1 blocked") {
+			sawBypass = true
+		}
+	}
+	if !sawBypass {
+		t.Fatalf("expected RECON-SHADOW-001 when wire blocked shell_exec yet disk recorded it, got %+v", rep.Discrepancies)
+	}
 }

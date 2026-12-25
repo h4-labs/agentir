@@ -244,13 +244,23 @@ func CarveRollbackJournal(journalPath string, fallbackPageSize int, encoding uin
 		if jp.PageNo == 1 {
 			bhdrOff = 100
 		}
-		if len(jp.Data) >= bhdrOff+12 && jp.Data[bhdrOff] == 0x0D {
+		if len(jp.Data) >= bhdrOff+12 && (jp.Data[bhdrOff] == 0x0D || jp.Data[bhdrOff] == 0x0A) {
+			isIndex := jp.Data[bhdrOff] == 0x0A
 			cellCount := int(binary.BigEndian.Uint16(jp.Data[bhdrOff+3 : bhdrOff+5]))
 			ptrOff := bhdrOff + 8
 			if cellCount > 0 && ptrOff+cellCount*2 <= len(jp.Data) {
 				for i := 0; i < cellCount; i++ {
 					cOff := int(binary.BigEndian.Uint16(jp.Data[ptrOff+i*2 : ptrOff+i*2+2]))
-					rowid, payload, ok := assembleLeafPayload(nil, 0, synthHdr, jp.Data, cOff, snap.Pages)
+					var (
+						rowid   int64
+						payload []byte
+						ok      bool
+					)
+					if isIndex {
+						payload, ok = assembleIndexPayload(nil, 0, synthHdr, jp.Data, cOff, snap.Pages)
+					} else {
+						rowid, payload, ok = assembleLeafPayload(nil, 0, synthHdr, jp.Data, cOff, snap.Pages)
+					}
 					if !ok {
 						continue
 					}

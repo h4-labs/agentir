@@ -140,15 +140,22 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 	matchedSet := make(map[string]bool)
 	for key, lr := range liveByTool {
 		if _, seenOnWire := wireByTool[key]; seenOnWire {
-			matchedSet[lr.ToolName] = true
-			if liveCountByTool[key] > wireCountByTool[key] {
+			allowed := nonBlockedWireCountByTool[key]
+			if allowed > 0 {
+				matchedSet[lr.ToolName] = true
+			}
+			if liveCountByTool[key] > allowed {
+				detail := fmt.Sprintf("live endpoint recorded %d call(s) to %q in %s but wire OCSF allowed only %d (possible proxy bypass)", liveCountByTool[key], lr.ToolName, lr.Agent, allowed)
+				if wireCountByTool[key] > allowed {
+					detail = fmt.Sprintf("live endpoint recorded %d call(s) to %q in %s while wire OCSF allowed %d (%d blocked; possible proxy bypass)", liveCountByTool[key], lr.ToolName, lr.Agent, allowed, wireCountByTool[key]-allowed)
+				}
 				rep.Discrepancies = append(rep.Discrepancies, Discrepancy{
 					RuleID:         "RECON-SHADOW-001",
 					Severity:       "HIGH",
 					ToolName:       lr.ToolName,
 					SessionID:      lr.SessionID,
 					EndpointSource: lr.SourceFile,
-					Detail:         fmt.Sprintf("live endpoint recorded %d call(s) to %q in %s but wire OCSF saw only %d (possible partial proxy bypass)", liveCountByTool[key], lr.ToolName, lr.Agent, wireCountByTool[key]),
+					Detail:         detail,
 				})
 			}
 			continue
@@ -230,11 +237,14 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 }
 
 func containsWordBoundary(hay, needle string) bool {
+	if needle == "" || len(needle) > len(hay) {
+		return false
+	}
 	isIdent := func(b byte) bool {
 		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
 	}
 	idx := 0
-	for {
+	for idx <= len(hay)-len(needle) {
 		pos := strings.Index(hay[idx:], needle)
 		if pos < 0 {
 			return false
@@ -248,4 +258,5 @@ func containsWordBoundary(hay, needle string) bool {
 		}
 		idx = start + 1
 	}
+	return false
 }

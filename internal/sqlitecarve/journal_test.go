@@ -186,3 +186,23 @@ func TestReadBoundedFileAndHeaderWALEdgeCases(t *testing.T) {
 		t.Fatalf("unexpected valid header with reserved=250: %+v err=%v", h, err)
 	}
 }
+
+func TestCarveRollbackJournalWithoutRowIDIndexLeaf(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "wr_persist.sqlite")
+	runSQLite3(t, dbPath, `
+PRAGMA journal_mode = PERSIST;
+CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;
+INSERT INTO kv(k, v) VALUES ('secret-1', 'WITHOUT_ROWID_PERSIST_JOURNAL_SENTINEL');
+INSERT INTO kv(k, v) VALUES ('keep-2', 'baseline_row');
+DELETE FROM kv WHERE k = 'secret-1';
+`)
+	rows, _, err := ExtractAndCarve(dbPath, nil)
+	if err != nil {
+		t.Fatalf("ExtractAndCarve WITHOUT ROWID PERSIST failed: %v", err)
+	}
+	rec, ok := containsRecordText(rows, "WITHOUT_ROWID_PERSIST_JOURNAL_SENTINEL")
+	if !ok || !rec.Deleted || rec.Source != "rollback_journal" {
+		t.Fatalf("expected WITHOUT ROWID pre-image row from PERSIST -journal, got ok=%v rec=%+v", ok, rec)
+	}
+}
