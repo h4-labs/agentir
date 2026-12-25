@@ -2,6 +2,8 @@ package report
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"html/template"
 	"strings"
@@ -10,7 +12,42 @@ import (
 	"github.com/h4-labs/agentir/internal/reconcile"
 )
 
+const dossierInlineScript = `(function(){
+  var q = document.getElementById('q');
+  var sev = document.getElementById('sev');
+  var ag = document.getElementById('agent');
+  function apply(){
+    var term = (q.value || '').toLowerCase();
+    var s = sev.value;
+    var a = ag.value;
+    var rows = document.querySelectorAll('.filter-row');
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      var rSev = r.getAttribute('data-sev') || '';
+      var rAg = r.getAttribute('data-agent') || '';
+      var txt = (r.textContent || '').toLowerCase();
+      var okQ = !term || txt.indexOf(term) !== -1;
+      var okS = (s === 'all') || (rSev === s);
+      var okA = (a === 'all') || (rAg === a);
+      r.style.display = (okQ && okS && okA) ? '' : 'none';
+    }
+  }
+  q.addEventListener('input', apply);
+  sev.addEventListener('change', apply);
+  ag.addEventListener('change', apply);
+})();`
+
+var dossierCSPAttr = func() template.HTMLAttr {
+	sum := sha256.Sum256([]byte(dossierInlineScript))
+	csp := "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-" +
+		base64.StdEncoding.EncodeToString(sum[:]) +
+		"'; base-uri 'none'; form-action 'none';"
+	return template.HTMLAttr(`content="` + csp + `"`)
+}()
+
 type htmlTemplateData struct {
+	CSPAttr          template.HTMLAttr
+	InlineScript     template.JS
 	Version          string
 	GeneratedAt      string
 	RootPath         string
@@ -34,6 +71,7 @@ var dossierTmpl = template.Must(template.New("dossier").Funcs(template.FuncMap{
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" {{.CSPAttr}}>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>agentir DFIR Dossier — {{.RootPath}}</title>
 <style>
@@ -189,32 +227,7 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
   {{else}}<p class="empty">No files inventoried in SHA-256 manifest.</p>{{end}}
 </section>
 
-<script>
-(function(){
-  var q = document.getElementById('q');
-  var sev = document.getElementById('sev');
-  var ag = document.getElementById('agent');
-  function apply(){
-    var term = (q.value || '').toLowerCase();
-    var s = sev.value;
-    var a = ag.value;
-    var rows = document.querySelectorAll('.filter-row');
-    for (var i = 0; i < rows.length; i++) {
-      var r = rows[i];
-      var rSev = r.getAttribute('data-sev') || '';
-      var rAg = r.getAttribute('data-agent') || '';
-      var txt = (r.textContent || '').toLowerCase();
-      var okQ = !term || txt.indexOf(term) !== -1;
-      var okS = (s === 'all') || (rSev === s);
-      var okA = (a === 'all') || (rAg === a);
-      r.style.display = (okQ && okS && okA) ? '' : 'none';
-    }
-  }
-  q.addEventListener('input', apply);
-  sev.addEventListener('change', apply);
-  ag.addEventListener('change', apply);
-})();
-</script>
+<script>{{.InlineScript}}</script>
 </body>
 </html>
 `))
@@ -252,6 +265,8 @@ func RenderHTML(caseRep *parsers.CaseReport, reconRep *reconcile.Report, toolVer
 	}
 
 	data := htmlTemplateData{
+		CSPAttr:          dossierCSPAttr,
+		InlineScript:     template.JS(dossierInlineScript),
 		Version:          toolVersion,
 		GeneratedAt:      caseRep.GeneratedAt,
 		RootPath:         caseRep.RootPath,

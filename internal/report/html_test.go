@@ -1,6 +1,8 @@
 package report
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -91,6 +93,13 @@ func TestRenderHTMLSelfContainedAndXSSSafe(t *testing.T) {
 		if !strings.Contains(htmlOut, want) {
 			t.Fatalf("expected %q in rendered HTML dossier", want)
 		}
+	}
+
+	// Verify strict offline CSP matches the exact inline script SHA-256 hash.
+	sum := sha256.Sum256([]byte(dossierInlineScript))
+	wantCSP := "script-src 'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	if !strings.Contains(htmlOut, "Content-Security-Policy") || !strings.Contains(htmlOut, wantCSP) {
+		t.Fatalf("expected CSP header containing %q in rendered HTML dossier", wantCSP)
 	}
 
 	// Verify case-only rendering without reconcile report.
