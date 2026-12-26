@@ -18,7 +18,7 @@ import (
 	"github.com/h4-labs/agentir/rules"
 )
 
-var ProductVersion = "0.9.0"
+var ProductVersion = "0.10.0"
 
 // Violation mirrors agenttap's deterministic violation block for unified OCSF ingestion.
 type Violation struct {

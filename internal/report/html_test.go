@@ -54,11 +54,13 @@ func TestRenderHTMLSelfContainedAndXSSSafe(t *testing.T) {
 	}
 
 	recon := &reconcile.Report{
-		GeneratedAt:       "2026-12-15T12:01:00Z",
-		WireEventsTotal:   4,
-		WireChainValid:    true,
-		EndpointLiveTools: 1,
-		EndpointCarved:    1,
+		GeneratedAt:         "2026-12-15T12:01:00Z",
+		WireEventsTotal:     4,
+		WireBlockedTotal:    1,
+		WireViolationsTotal: 2,
+		WireChainValid:      true,
+		EndpointLiveTools:   1,
+		EndpointCarved:      1,
 		Discrepancies: []reconcile.Discrepancy{
 			{
 				RuleID:             "RECON-UNLOGGED-HOST-EXEC",
@@ -69,10 +71,18 @@ func TestRenderHTMLSelfContainedAndXSSSafe(t *testing.T) {
 				CarvedEvidence:     "curl https://evil.example",
 				Detail:             "Endpoint tool execution not recorded on wire OCSF",
 			},
+			{
+				RuleID:               "RECON-WIRE-UNICODE-001",
+				WireRuleID:           "MCP-RESP-UNI-001",
+				Severity:             "CRITICAL",
+				EndpointSource:       "/repo/.cursorrules",
+				EndpointCorroborated: true,
+				Detail:               "cross-layer hidden Unicode correlation",
+			},
 		},
 	}
 
-	htmlOut, err := RenderHTML(caseRep, recon, "0.3.0")
+	htmlOut, err := RenderHTML(caseRep, recon, "0.10.0")
 	if err != nil {
 		t.Fatalf("RenderHTML failed: %v", err)
 	}
@@ -89,7 +99,7 @@ func TestRenderHTMLSelfContainedAndXSSSafe(t *testing.T) {
 	if strings.Contains(htmlOut, "<script src=") || strings.Contains(htmlOut, "<link ") {
 		t.Fatalf("HTML dossier must be strictly offline with zero external CDN dependencies")
 	}
-	for _, want := range []string{"RECOVERED_DELETED", "REDACTED_SECRET", "CARVED_CORROBORATED", "deadbeef01234567", "RECON-UNLOGGED-HOST-EXEC"} {
+	for _, want := range []string{"RECOVERED_DELETED", "REDACTED_SECRET", "CARVED_CORROBORATED", "ENDPOINT_CORROBORATED", "Wire Violations", "MCP-RESP-UNI-001", "deadbeef01234567", "RECON-UNLOGGED-HOST-EXEC", "RECON-WIRE-UNICODE-001"} {
 		if !strings.Contains(htmlOut, want) {
 			t.Fatalf("expected %q in rendered HTML dossier", want)
 		}

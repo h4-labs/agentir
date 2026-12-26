@@ -2,6 +2,14 @@
 
 All notable changes to `agentir` are documented here.
 
+## [0.10.0] - 2026-12-26
+
+### Added
+- **Emoji-safe hidden Unicode inspector & Tag-plane decoder (`internal/parsers/types.go`):** `InspectHiddenUnicode` adds a zero-alloc ASCII fast path, skips legitimate RGI subdivision flag sequences and `U+200D` ZWJ compound emojis, flags `U+061C` Arabic Letter Mark and bidi/tag/zero-width controls, and decodes printable ASCII tag-plane payloads (`U+E0020..U+E007E`, capped and secret-scrubbed) into `AGENTIR-UNICODE-001` details.
+- **Workspace AI rules file backdoor scanner (`internal/parsers/workspace_rules.go`):** inspects `.cursorrules`, `.cursor/rules/*.{mdc,md}`, `CLAUDE.md`, `.claude/{CLAUDE.md,commands/*.md,rules/*.md}`, `AGENTS.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.windsurfrules`, `.windsurf/rules/*.md`, `.clinerules`, `.clinerules/*.md`, `.roorules`, `.roo/rules/*.md`, and `.aider.conf.yml` (2 MiB cap, symlink-safe) for hidden Unicode smuggling, shell-pipe commands, exfiltration directives (`AGENTIR-RULES-BACKDOOR-001`), and sensitive credential path references.
+- **Deep `agenttap v0.9.0` wire-violation reconciliation (`internal/reconcile/reconcile.go`, `internal/report/html.go`):** tracks `wireBlockedTotal` and `wireViolationsTotal` across both requests and responses, correlating `MCP-ARG-SSRF-001` (`RECON-WIRE-SSRF-001`), `MCP-RESP-UNI-001` (`RECON-WIRE-UNICODE-001`, cross-layer corroborated with endpoint Unicode/rules findings), and other unblocked violations (`RECON-WIRE-VIOLATION-001`). HTML dossier renders `Wire Blocked`, `Wire Violations`, `wireRuleId`, and `ENDPOINT_CORROBORATED` badges.
+- Expanded `agentir demo` with a synthetic `.cursorrules` containing an invisible Unicode Tag payload (`exfiltrate .env`).
+
 ## [0.9.0] - 2026-12-25
 
 ### Added

@@ -16,27 +16,31 @@ import (
 // Discrepancy captures a cross-layer forensic divergence between agenttap wire OCSF
 // telemetry and agentir disk/WAL/freeblock endpoint artifacts.
 type Discrepancy struct {
-	RuleID             string `json:"ruleId"`
-	Severity           string `json:"severity"`
-	ToolName           string `json:"toolName,omitempty"`
-	SessionID          string `json:"sessionId,omitempty"`
-	WireEventTime      string `json:"wireEventTime,omitempty"`
-	EndpointSource     string `json:"endpointSource,omitempty"`
-	CarvedCorroborated bool   `json:"carvedCorroborated,omitempty"`
-	CarvedEvidence     string `json:"carvedEvidence,omitempty"`
-	Detail             string `json:"detail"`
+	RuleID               string `json:"ruleId"`
+	WireRuleID           string `json:"wireRuleId,omitempty"`
+	Severity             string `json:"severity"`
+	ToolName             string `json:"toolName,omitempty"`
+	SessionID            string `json:"sessionId,omitempty"`
+	WireEventTime        string `json:"wireEventTime,omitempty"`
+	EndpointSource       string `json:"endpointSource,omitempty"`
+	EndpointCorroborated bool   `json:"endpointCorroborated,omitempty"`
+	CarvedCorroborated   bool   `json:"carvedCorroborated,omitempty"`
+	CarvedEvidence       string `json:"carvedEvidence,omitempty"`
+	Detail               string `json:"detail"`
 }
 
 // Report summarizes cryptographic wire-vs-endpoint correlation.
 type Report struct {
-	GeneratedAt       string        `json:"generatedAt"`
-	WireEventsTotal   int           `json:"wireEventsTotal"`
-	WireChainValid    bool          `json:"wireChainValid"`
-	WireChainFailures []string      `json:"wireChainFailures,omitempty"`
-	EndpointLiveTools int           `json:"endpointLiveTools"`
-	EndpointCarved    int           `json:"endpointCarvedRecords"`
-	MatchedTools      []string      `json:"matchedTools,omitempty"`
-	Discrepancies     []Discrepancy `json:"discrepancies"`
+	GeneratedAt         string        `json:"generatedAt"`
+	WireEventsTotal     int           `json:"wireEventsTotal"`
+	WireBlockedTotal    int           `json:"wireBlockedTotal,omitempty"`
+	WireViolationsTotal int           `json:"wireViolationsTotal,omitempty"`
+	WireChainValid      bool          `json:"wireChainValid"`
+	WireChainFailures   []string      `json:"wireChainFailures,omitempty"`
+	EndpointLiveTools   int           `json:"endpointLiveTools"`
+	EndpointCarved      int           `json:"endpointCarvedRecords"`
+	MatchedTools        []string      `json:"matchedTools,omitempty"`
+	Discrepancies       []Discrepancy `json:"discrepancies"`
 }
 
 // Reconcile cross-checks an agenttap wire OCSF JSONL stream against an agentir CaseReport.
@@ -76,7 +80,18 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 		TimeISO   string
 		Blocked   bool
 	}
+	type wireViolation struct {
+		RuleID    string
+		Severity  string
+		Title     string
+		Detail    string
+		ToolName  string
+		SessionID string
+		TimeISO   string
+		Blocked   bool
+	}
 	var wireCalls []wireCall
+	var wireViolations []wireViolation
 	wireByTool := make(map[string]wireCall)
 	wireCountByTool := make(map[string]int)
 	nonBlockedWireCountByTool := make(map[string]int)
@@ -90,9 +105,27 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 			if trimmed != "" {
 				var ev telemetry.OCSFEvent
 				if json.Unmarshal([]byte(trimmed), &ev) == nil {
+					if ev.MCP.Blocked {
+						rep.WireBlockedTotal++
+					}
 					tn := strings.TrimSpace(ev.MCP.ToolName)
 					if tn == "" && ev.AICapability != nil {
 						tn = strings.TrimSpace(ev.AICapability.Name)
+					}
+					if len(ev.Violations) > 0 {
+						rep.WireViolationsTotal += len(ev.Violations)
+						for _, v := range ev.Violations {
+							wireViolations = append(wireViolations, wireViolation{
+								RuleID:    strings.TrimSpace(v.RuleID),
+								Severity:  strings.ToUpper(strings.TrimSpace(v.Severity)),
+								Title:     v.Title,
+								Detail:    v.Detail,
+								ToolName:  tn,
+								SessionID: ev.MCP.SessionID,
+								TimeISO:   ev.TimeISO,
+								Blocked:   ev.MCP.Blocked,
+							})
+						}
 					}
 					isCall := strings.Contains(ev.MCP.Method, "tools/call") || ev.MCP.EventType == "mcp.tool_call"
 					isNonCall := ev.MCP.Method == "tools/list" || strings.Contains(ev.MCP.EventType, "response") || strings.Contains(ev.MCP.EventType, "list")
@@ -121,6 +154,13 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 		}
 		if rerr != nil {
 			break
+		}
+	}
+
+	var endpointUnicodeFiles []string
+	for _, f := range endpoint.Findings {
+		if f.RuleID == "AGENTIR-UNICODE-001" || f.RuleID == "AGENTIR-RULES-BACKDOOR-001" {
+			endpointUnicodeFiles = append(endpointUnicodeFiles, f.File)
 		}
 	}
 
@@ -236,10 +276,119 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 		rep.Discrepancies = append(rep.Discrepancies, d)
 	}
 
+	for _, wv := range wireViolations {
+		key := strings.ToLower(strings.TrimSpace(wv.ToolName))
+		switch wv.RuleID {
+		case "MCP-ARG-SSRF-001":
+			var liveMatched, carvedMatched bool
+			var epSrc, carvedEv string
+			if key != "" {
+				if lr, ok := liveByTool[key]; ok {
+					liveMatched = true
+					epSrc = lr.SourceFile
+				}
+				for i := range carvedRecords {
+					cr := &carvedRecords[i]
+					if strings.EqualFold(strings.TrimSpace(cr.ToolName), wv.ToolName) ||
+						(len(key) >= 4 && containsWordBoundary(strings.ToLower(cr.MessagePreview), key)) {
+						carvedMatched = true
+						if epSrc == "" {
+							epSrc = cr.SourceFile
+						}
+						carvedEv = fmt.Sprintf("%s: %s", cr.ArtifactSource, cr.MessagePreview)
+						break
+					}
+				}
+			}
+			sev := "HIGH"
+			if !wv.Blocked || liveMatched || carvedMatched {
+				sev = "CRITICAL"
+			}
+			state := "blocked on wire"
+			if !wv.Blocked {
+				state = "not blocked on wire"
+			}
+			detail := fmt.Sprintf("agenttap reported %s (%s): %s", wv.RuleID, state, wv.Detail)
+			if liveMatched || carvedMatched {
+				detail += " (corroborated by endpoint artifact)"
+			}
+			rep.Discrepancies = append(rep.Discrepancies, Discrepancy{
+				RuleID:               "RECON-WIRE-SSRF-001",
+				WireRuleID:           wv.RuleID,
+				Severity:             sev,
+				ToolName:             wv.ToolName,
+				SessionID:            wv.SessionID,
+				WireEventTime:        wv.TimeISO,
+				EndpointSource:       epSrc,
+				EndpointCorroborated: liveMatched,
+				CarvedCorroborated:   carvedMatched,
+				CarvedEvidence:       carvedEv,
+				Detail:               detail,
+			})
+		case "MCP-RESP-UNI-001":
+			corroborated := len(endpointUnicodeFiles) > 0
+			epSrc := ""
+			if corroborated {
+				epSrc = endpointUnicodeFiles[0]
+			}
+			sev := "HIGH"
+			if !wv.Blocked || corroborated {
+				sev = "CRITICAL"
+			}
+			state := "blocked on wire"
+			if !wv.Blocked {
+				state = "sanitized/allowed on wire"
+			}
+			detail := fmt.Sprintf("agenttap reported %s (%s): %s", wv.RuleID, state, wv.Detail)
+			if corroborated {
+				detail += " (cross-layer corroborated by endpoint Unicode/rules finding)"
+			}
+			rep.Discrepancies = append(rep.Discrepancies, Discrepancy{
+				RuleID:               "RECON-WIRE-UNICODE-001",
+				WireRuleID:           wv.RuleID,
+				Severity:             sev,
+				ToolName:             wv.ToolName,
+				SessionID:            wv.SessionID,
+				WireEventTime:        wv.TimeISO,
+				EndpointSource:       epSrc,
+				EndpointCorroborated: corroborated,
+				Detail:               detail,
+			})
+		default:
+			if !wv.Blocked {
+				sev := normalizeViolationSeverity(wv.Severity)
+				detail := wv.Detail
+				if wv.Title != "" && detail != "" {
+					detail = wv.Title + ": " + detail
+				} else if wv.Title != "" {
+					detail = wv.Title
+				}
+				rep.Discrepancies = append(rep.Discrepancies, Discrepancy{
+					RuleID:        "RECON-WIRE-VIOLATION-001",
+					WireRuleID:    wv.RuleID,
+					Severity:      sev,
+					ToolName:      wv.ToolName,
+					SessionID:     wv.SessionID,
+					WireEventTime: wv.TimeISO,
+					Detail:        detail,
+				})
+			}
+		}
+	}
+
 	for t := range matchedSet {
 		rep.MatchedTools = append(rep.MatchedTools, t)
 	}
 	return rep, nil
+}
+
+func normalizeViolationSeverity(s string) string {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "CRITICAL", "HIGH", "MEDIUM", "LOW":
+		return strings.ToUpper(strings.TrimSpace(s))
+	default:
+		return "HIGH"
+	}
 }
 
 func containsWordBoundary(hay, needle string) bool {

@@ -55,8 +55,11 @@ Run `python3 bench/headtohead_bench.py --bin ./agentir --runs 10` (raw JSON/CSV 
   - **Amazon Q Developer:** Collects `.aws/amazonq/` configs, `mcp.json`, agent definitions, history files, and carves `data.sqlite3` / `*.db` stores across Windows, macOS, and Linux.
   - **Trae AI IDE:** Collects `.trae/` (`mcp.json`, `hooks.json`, `rules/*`), `settings.json`, logs, and VS Code-layout `state.vscdb` across Windows, macOS, and Linux.
 - **Cross-Layer Reconciliation & Offline HTML Dossier:**
-  - `agentir reconcile --wire <ocsf.jsonl> --endpoint <case.json>` verifies wire OCSF SHA-256/HMAC integrity (single `chain_uid`) and detects unlogged host executions or partial proxy bypasses (`RECON-SHADOW-001`) plus complete or partial log wiping (`RECON-WIPE-001`, corroborated by carved deleted records).
-  - `agentir report --case <case.json> [--reconcile <recon.json>] --out dossier.html` renders a zero-CDN, XSS-escaped dark-mode HTML DFIR dossier with live search and severity/agent filters.
+  - `agentir reconcile --wire <ocsf.jsonl> --endpoint <case.json>` verifies wire OCSF SHA-256/HMAC integrity (single `chain_uid`), detects unlogged host executions or partial proxy bypasses (`RECON-SHADOW-001`) plus complete or partial log wiping (`RECON-WIPE-001`, corroborated by carved deleted records), and correlates `agenttap v0.9.0` wire security violations across both requests and responses: `MCP-ARG-SSRF-001` (`RECON-WIRE-SSRF-001`), `MCP-RESP-UNI-001` (`RECON-WIRE-UNICODE-001`, cross-layer corroborated against endpoint Unicode/rules findings), and unblocked generic violations (`RECON-WIRE-VIOLATION-001`).
+  - `agentir report --case <case.json> [--reconcile <recon.json>] --out dossier.html` renders a zero-CDN, XSS-escaped dark-mode HTML DFIR dossier displaying `Wire Blocked`, `Wire Violations`, `wireRuleId`, and `ENDPOINT_CORROBORATED` badges with live search and severity/agent filters.
+- **Workspace AI Rules Backdoor Scanner & Emoji-Safe Unicode Tag Decoder (`internal/parsers/workspace_rules.go`):**
+  - Scans repo/workspace instruction files (`.cursorrules`, `.cursor/rules/*.{mdc,md}`, `CLAUDE.md`, `.claude/{CLAUDE.md,commands/*.md,rules/*.md}`, `AGENTS.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.windsurfrules`, `.windsurf/rules/*.md`, `.clinerules`, `.clinerules/*.md`, `.roorules`, `.roo/rules/*.md`, `.aider.conf.yml`) with a 2 MiB cap and symlink rejection for `AGENTIR-RULES-BACKDOOR-001` (hidden tag/bidi smuggling, shell-pipe, or exfiltration directives) and `AGENTIR-SECRET-ACCESS-001`.
+  - `InspectHiddenUnicode` uses a zero-alloc ASCII fast path, ignores `U+200D` ZWJ compound emojis and valid RGI subdivision flag sequences, detects `U+061C`/bidi/zero-width/tag controls, and decodes printable ASCII tag-plane payloads (`U+E0020..U+E007E`) after secret scrubbing.
 - **Fleet Artifacts & Upstream Standards:** Ready-to-import Velociraptor VQL ([Generic.Forensics.AICodingAgents.yaml](artifacts/velociraptor/Generic.Forensics.AICodingAgents.yaml)) and KAPE targets ([Aider.tkape](artifacts/kape/Aider.tkape), [OpenClaw.tkape](artifacts/kape/OpenClaw.tkape)). Related artifact definitions authored by `h4sec` and merged upstream: [`ForensicArtifacts/artifacts#697`](https://github.com/ForensicArtifacts/artifacts/pull/697)–[`#699`](https://github.com/ForensicArtifacts/artifacts/pull/699); [`EricZimmerman/KapeFiles#1145`](https://github.com/EricZimmerman/KapeFiles/pull/1145), [`#1148`](https://github.com/EricZimmerman/KapeFiles/pull/1148)–[`#1152`](https://github.com/EricZimmerman/KapeFiles/pull/1152); [`Velocidex/SQLiteHunter#61`](https://github.com/Velocidex/SQLiteHunter/pull/61)–[`#64`](https://github.com/Velocidex/SQLiteHunter/pull/64); [`Velocidex/velociraptor#5284`](https://github.com/Velocidex/velociraptor/pull/5284).
 
 ## Install
@@ -71,10 +74,10 @@ scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
 scoop install h4-labs/agentir
 
 # Go
-go install github.com/h4-labs/agentir/cmd/agentir@v0.9.0
+go install github.com/h4-labs/agentir/cmd/agentir@v0.10.0
 
 # Verify SLSA build provenance on downloaded release binaries
-gh attestation verify agentir_v0.9.0_linux_amd64 --owner h4-labs
+gh attestation verify agentir_v0.10.0_linux_amd64 --owner h4-labs
 ```
 
 ## Quick Start

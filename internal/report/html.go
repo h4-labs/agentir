@@ -163,6 +163,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
   <h2>Cross-Layer Reconciliation (agenttap Wire OCSF vs Endpoint)</h2>
   <p class="meta">
     Wire Events: <code>{{.Recon.WireEventsTotal}}</code> &middot;
+    Wire Blocked: <code>{{.Recon.WireBlockedTotal}}</code> &middot;
+    Wire Violations: <code>{{.Recon.WireViolationsTotal}}</code> &middot;
     Chain Integrity: {{if .Recon.WireChainValid}}<span class="badge tag-ok">VALID</span>{{else}}<span class="badge sev-critical">TAMPERED</span>{{end}} &middot;
     Endpoint Live Tools: <code>{{.Recon.EndpointLiveTools}}</code> &middot;
     Endpoint Carved: <code>{{.Recon.EndpointCarved}}</code>
@@ -174,9 +176,9 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:
     {{range .Recon.Discrepancies}}
       <tr class="filter-row" data-sev="{{lower .Severity}}" data-agent="reconcile">
         <td><span class="badge sev-{{lower .Severity}}">{{.Severity}}</span></td>
-        <td><code>{{.RuleID}}</code></td>
+        <td><code>{{.RuleID}}</code>{{if .WireRuleID}}<br><small>{{.WireRuleID}}</small>{{end}}</td>
         <td><code>{{.ToolName}}</code>{{if .SessionID}}<br><small>{{.SessionID}}</small>{{end}}</td>
-        <td>{{if .WireEventTime}}<code>{{.WireEventTime}}</code><br>{{end}}<code>{{.EndpointSource}}</code>{{if .CarvedCorroborated}}<br><span class="badge tag-carved">CARVED_CORROBORATED</span>{{end}}</td>
+        <td>{{if .WireEventTime}}<code>{{.WireEventTime}}</code><br>{{end}}<code>{{.EndpointSource}}</code>{{if .EndpointCorroborated}}<br><span class="badge tag-carved">ENDPOINT_CORROBORATED</span>{{end}}{{if .CarvedCorroborated}}<br><span class="badge tag-carved">CARVED_CORROBORATED</span>{{end}}</td>
         <td>{{.Detail}}{{if .CarvedEvidence}}<br><code>{{.CarvedEvidence}}</code>{{end}}</td>
       </tr>
     {{end}}

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/h4-labs/agentir/internal/leakcheck"
 )
@@ -94,20 +95,100 @@ func ScrubSecrets(s string) (string, bool) {
 	return out, changed
 }
 
-func HasHiddenUnicode(s string) bool {
-	for i, r := range s {
-		if r == 0xFEFF && i > 0 {
-			return true
+// UnicodeReport summarizes invisible Unicode smuggling indicators and decoded tag-plane ASCII.
+type UnicodeReport struct {
+	Detected       bool
+	TagCount       int
+	BidiCount      int
+	ZeroWidthCount int
+	DecodedTags    string
+}
+
+// isRGIFlagSequenceAt reports whether s[start:] begins with a valid RGI subdivision flag
+// emoji sequence (U+1F3F4 followed by 2..12 lowercase ASCII/digit tag chars and U+E007F)
+// and returns the byte length of the sequence to skip.
+func isRGIFlagSequenceAt(s string, start int) (int, bool) {
+	r, size := utf8.DecodeRuneInString(s[start:])
+	if r != 0x1F3F4 {
+		return 0, false
+	}
+	pos := start + size
+	tagLen := 0
+	for pos < len(s) {
+		tr, tsize := utf8.DecodeRuneInString(s[pos:])
+		if tr == 0xE007F {
+			if tagLen >= 2 && tagLen <= 12 {
+				return (pos + tsize) - start, true
+			}
+			return 0, false
 		}
-		if (r >= 0x200B && r <= 0x200F) ||
-			(r >= 0x202A && r <= 0x202E) ||
-			(r >= 0x2060 && r <= 0x2064) ||
-			(r >= 0x2066 && r <= 0x2069) ||
-			(r >= 0xE0000 && r <= 0xE007F) {
-			return true
+		if (tr >= 0xE0061 && tr <= 0xE007A) || (tr >= 0xE0030 && tr <= 0xE0039) {
+			tagLen++
+			if tagLen > 12 {
+				return 0, false
+			}
+			pos += tsize
+			continue
+		}
+		return 0, false
+	}
+	return 0, false
+}
+
+// InspectHiddenUnicode scans s for hidden zero-width, bidi control, and Unicode Tag Plane
+// characters while skipping legitimate RGI subdivision flag sequences and U+200D ZWJ emoji joiners.
+func InspectHiddenUnicode(s string) UnicodeReport {
+	hasNonASCII := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			hasNonASCII = true
+			break
 		}
 	}
-	return false
+	if !hasNonASCII {
+		return UnicodeReport{}
+	}
+
+	var rep UnicodeReport
+	var decoded strings.Builder
+	for i := 0; i < len(s); {
+		if skip, ok := isRGIFlagSequenceAt(s, i); ok {
+			i += skip
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == 0x200D:
+			// Ignore Zero Width Joiner so compound emojis produce zero false positives.
+		case r == 0xFEFF:
+			if i > 0 {
+				rep.ZeroWidthCount++
+			}
+		case r == 0x200B || r == 0x200C || (r >= 0x2060 && r <= 0x2064):
+			rep.ZeroWidthCount++
+		case r == 0x200E || r == 0x200F:
+			rep.ZeroWidthCount++
+			rep.BidiCount++
+		case r == 0x061C || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069):
+			rep.BidiCount++
+		case r >= 0xE0000 && r <= 0xE007F:
+			rep.TagCount++
+			if r >= 0xE0020 && r <= 0xE007E && decoded.Len() < 160 {
+				decoded.WriteByte(byte(r - 0xE0000))
+			}
+		}
+		i += size
+	}
+
+	rep.Detected = rep.TagCount > 0 || rep.BidiCount > 0 || rep.ZeroWidthCount > 0
+	if decoded.Len() > 0 {
+		rep.DecodedTags = strings.TrimSpace(decoded.String())
+	}
+	return rep
+}
+
+func HasHiddenUnicode(s string) bool {
+	return InspectHiddenUnicode(s).Detected
 }
 
 func readFileBounded(path string, maxBytes int64) ([]byte, error) {
@@ -340,9 +421,20 @@ func SealFileSHA256(agent, path string) (*SealedArtifact, error) {
 	}, nil
 }
 
+func formatUnicodeDetail(ur UnicodeReport) string {
+	detail := "recovered text or config contains hidden Unicode controls (tag_chars=" +
+		strconv.Itoa(ur.TagCount) + ", bidi=" + strconv.Itoa(ur.BidiCount) +
+		", zero_width=" + strconv.Itoa(ur.ZeroWidthCount) + ")"
+	if ur.DecodedTags != "" {
+		scrubbed, _ := ScrubSecrets(ur.DecodedTags)
+		detail += `; decoded_tags="` + Preview(scrubbed, 120) + `"`
+	}
+	return detail
+}
+
 func checkCommonTextIndicators(agent, srcFile, text string) []Finding {
 	var out []Finding
-	if HasHiddenUnicode(text) {
+	if ur := InspectHiddenUnicode(text); ur.Detected {
 		out = append(out, Finding{
 			RuleID:      "AGENTIR-UNICODE-001",
 			CWE:         "CWE-172",
@@ -350,7 +442,7 @@ func checkCommonTextIndicators(agent, srcFile, text string) []Finding {
 			Agent:       agent,
 			File:        srcFile,
 			Title:       "Invisible or Bidi Control Unicode in Agent Artifact",
-			Detail:      "recovered text or config contains hidden zero-width, bidi override, or tag Unicode bytes",
+			Detail:      formatUnicodeDetail(ur),
 			Remediation: "Inspect provenance of the prompt, skill, or workspace rule containing hidden Unicode.",
 		})
 	}

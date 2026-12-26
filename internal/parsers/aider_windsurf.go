@@ -204,6 +204,9 @@ func CollectAll(opts CollectOptions) *CaseReport {
 	rTrae, fTrae := ParseTrae(root)
 	addBatch(rTrae, fTrae, nil)
 
+	rRules, fRules := ParseWorkspaceRules(root, ws)
+	addBatch(rRules, fRules, nil)
+
 	seenManifest := make(map[string]bool)
 	for _, r := range rep.Records {
 		if r.SourceFile == "" || seenManifest[r.SourceFile] {

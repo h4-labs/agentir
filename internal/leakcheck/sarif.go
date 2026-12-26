@@ -25,7 +25,7 @@ func encodeSARIFURI(p string) string {
 // agenttap and casegraph). Raw secret bytes are never present in Report or SARIF output.
 func (rep *Report) ToSARIF(toolVersion string) ([]byte, error) {
 	if toolVersion == "" {
-		toolVersion = "0.9.0"
+		toolVersion = "0.10.0"
 	}
 	var rules []map[string]any
 	var results []map[string]any
