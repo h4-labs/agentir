@@ -201,6 +201,14 @@ var DefaultRules = []SecretRule{
 		MaskLen:   10,
 		RotateURL: "Revoke active session / refresh token in the issuing IdP or IDE",
 	},
+	{
+		Kind:      "xai_api_key",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(xai-[A-Za-z0-9]{40,})`),
+		MaskLen:   8,
+		RotateURL: "https://console.x.ai/",
+		Group:     1,
+	},
 }
 
 // Exposure represents one redacted credential occurrence on disk.

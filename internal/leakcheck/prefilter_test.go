@@ -68,6 +68,7 @@ func TestPrefilterMatchesNaiveScan(t *testing.T) {
 		"-----BEGIN OPENSSH " + "PRIVATE KEY-----",
 		"eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
 		"AGE-SECRET-" + "KEY-1QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE",
+		"xai-" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGh",
 		"mix: A3-" + "ABC123-DEF45678901-GHIJK-LMNOP-QRSTU",
 		"upper/lower edge: aIzA prefix vs real AIza" + "SyD9mN2pQ5rS8tV1wX4yZ7aB0cD3eF6gH9Q",
 		"placeholder sk-proj-" + "YOUR_API_KEY_EXAMPLE_000000000000",

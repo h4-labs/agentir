@@ -26,9 +26,9 @@ inputs:
     required: false
     default: "false"
   version:
-    description: "agentir release tag to download (e.g. v0.10.0)"
+    description: "agentir release tag to download (e.g. v0.10.1)"
     required: false
-    default: "v0.10.0"
+    default: "v0.10.1"
 
 outputs:
   report-file:

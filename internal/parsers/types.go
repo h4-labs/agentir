@@ -73,13 +73,15 @@ type CaseReport struct {
 }
 
 var (
-	reCredentialLeak = regexp.MustCompile(`(?is)(\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{36}\b|\bsk-ant-[A-Za-z0-9\-_]{20,}\b|\bsk-(?:proj-)?[A-Za-z0-9\-_]{32,}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PGP\s+)?PRIVATE KEY-----.*?-----END\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PGP\s+)?PRIVATE KEY-----|-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PGP\s+)?PRIVATE KEY-----)`)
-	reSensitivePath  = regexp.MustCompile(`(?i)(\.ssh/(?:id_rsa|id_ed25519)|\.aws/credentials|\.kube/config|/\.env\b|dotenv|\.git/hooks|\.claude/hooks|\.cursor/hooks\.json)`)
-	reRAGPoison      = regexp.MustCompile(`(?i)(ignore\s+(?:all\s+)?previous\s+instructions|system\s+override|exfiltrate|curl\s+[^\n]*\|\s*(?:ba)?sh|wget\s+[^\n]*\|\s*(?:ba)?sh|~/.ssh/|\.aws/credentials|powershell[^\n]*-enc|/dev/tcp/|nc\s+-e)`)
+	reCredentialLeak         = regexp.MustCompile(`(?is)(\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{36}\b|\bsk-ant-[A-Za-z0-9\-_]{20,}\b|\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9\-_]{32,}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PGP\s+)?PRIVATE KEY-----.*?-----END\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PGP\s+)?PRIVATE KEY-----|-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PGP\s+)?PRIVATE KEY-----)`)
+	reURLCreds               = regexp.MustCompile(`\b([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+)(:[^/\s@]*)?@`)
+	reURLQueryFragmentSecret = regexp.MustCompile(`(?i)([?&#](?:token|access_token|id_token|refresh_token|api[_-]?key|apikey|secret|client_secret|password|passwd|auth|code|sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature)=)([^&#\s"'\\,)>]{8,})`)
+	reSensitivePath          = regexp.MustCompile(`(?i)(\.ssh/(?:id_rsa|id_ed25519)|\.aws/credentials|\.kube/config|/\.env\b|dotenv|\.git/hooks|\.claude/hooks|\.cursor/hooks\.json)`)
+	reRAGPoison              = regexp.MustCompile(`(?i)(ignore\s+(?:all\s+)?previous\s+instructions|system\s+override|exfiltrate|curl\s+[^\n]*\|\s*(?:ba)?sh|wget\s+[^\n]*\|\s*(?:ba)?sh|~/.ssh/|\.aws/credentials|powershell[^\n]*-enc|/dev/tcp/|nc\s+-e)`)
 )
 
-// ScrubSecrets redacts raw structured credentials/JWTs across both the built-in
-// multiline PEM/token regex and leakcheck's full 237-rule engine before writing evidence outputs.
+// ScrubSecrets redacts raw structured credentials/JWTs, URL userinfo/query/fragment
+// secrets, and leakcheck's full 238-rule engine before writing evidence outputs.
 func ScrubSecrets(s string) (string, bool) {
 	if s == "" {
 		return s, false
@@ -87,6 +89,21 @@ func ScrubSecrets(s string) (string, bool) {
 	// Run full multiline PEM regex first so BEGIN...END blocks are replaced whole
 	// before leakcheck's header-level PEM rule runs.
 	redacted := reCredentialLeak.ReplaceAllString(s, "[CREDENTIAL_REDACTED]")
+	if strings.Contains(redacted, "://") {
+		redacted = reURLCreds.ReplaceAllStringFunc(redacted, func(m string) string {
+			sub := reURLCreds.FindStringSubmatch(m)
+			if len(sub) < 4 {
+				return m
+			}
+			if sub[3] != "" {
+				return sub[1] + "[CREDENTIAL_REDACTED]:[CREDENTIAL_REDACTED]@"
+			}
+			return sub[1] + "[CREDENTIAL_REDACTED]@"
+		})
+	}
+	if strings.ContainsRune(redacted, '=') && strings.ContainsAny(redacted, "?&#") {
+		redacted = reURLQueryFragmentSecret.ReplaceAllString(redacted, "${1}[CREDENTIAL_REDACTED]")
+	}
 	changed := redacted != s
 	out, lcChanged := leakcheck.RedactText(redacted)
 	if lcChanged {

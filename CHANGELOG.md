@@ -2,6 +2,12 @@
 
 All notable changes to `agentir` are documented here.
 
+## [0.10.1] - 2026-12-29
+
+### Added
+- **xAI API key rule (`internal/leakcheck/leakcheck.go`, `prefilter.go`):** added `xai_api_key` (`xai-...`) to `DefaultRules` and the single-pass Aho-Corasick `defaultTriggers` table (238 total rules), bringing parity with `bundletrace v0.14.1` and `agenttap v0.11.0`.
+- **URL userinfo, query, and OAuth fragment secret redaction (`internal/parsers/types.go`):** `ScrubSecrets` now redacts embedded URL credentials (`://user:pass@`) and opaque sensitive query/fragment parameters (`#access_token=...`, `#id_token=...`, `?client_secret=...`, `?code=...`, AWS/GCP signature params) while preserving parameter names and avoiding false positives on short flags.
+
 ## [0.10.0] - 2026-12-26
 
 ### Added
