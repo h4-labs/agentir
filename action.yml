@@ -60,10 +60,20 @@ runs:
         esac
         ASSET="agentir_${AG_VER}_${OS}_${GOARCH}${EXT}"
         TMPDIR="$(mktemp -d)"
+        trap 'rm -rf "${TMPDIR}"' EXIT
         BASE="https://github.com/h4-labs/agentir/releases/download/${AG_VER}"
-        curl -fsSL "${BASE}/${ASSET}" -o "${TMPDIR}/${ASSET}"
-        curl -fsSL "${BASE}/SHA256SUMS.txt" -o "${TMPDIR}/SHA256SUMS.txt"
-        (cd "${TMPDIR}" && grep " ${ASSET}$" SHA256SUMS.txt | sha256sum -c -)
+        curl -fsSL --proto '=https' --tlsv1.2 "${BASE}/${ASSET}" -o "${TMPDIR}/${ASSET}"
+        curl -fsSL --proto '=https' --tlsv1.2 "${BASE}/SHA256SUMS.txt" -o "${TMPDIR}/SHA256SUMS.txt"
+        EXPECTED="$(awk -v a="$ASSET" '$2 == a || $2 == "*"a { print $1 }' "${TMPDIR}/SHA256SUMS.txt")"
+        if [ -z "$EXPECTED" ] || [ "$(printf '%s\n' "$EXPECTED" | wc -l)" -ne 1 ]; then
+          echo "Missing or ambiguous checksum entry for ${ASSET} in SHA256SUMS.txt" >&2
+          exit 1
+        fi
+        ACTUAL="$(sha256sum "${TMPDIR}/${ASSET}" | awk '{ print $1 }')"
+        if [ "$ACTUAL" != "$EXPECTED" ]; then
+          echo "Checksum mismatch for ${ASSET}: expected ${EXPECTED}, got ${ACTUAL}" >&2
+          exit 1
+        fi
         chmod +x "${TMPDIR}/${ASSET}"
         if [ -n "$EXT" ]; then
           mkdir -p "$HOME/.local/bin"
@@ -72,7 +82,6 @@ runs:
         else
           mv "${TMPDIR}/${ASSET}" /usr/local/bin/agentir
         fi
-        rm -rf "${TMPDIR}"
 
     - name: Run agentir leakcheck
       id: run
