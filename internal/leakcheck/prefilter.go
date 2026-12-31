@@ -35,6 +35,14 @@ var (
 		{"private key-----"},
 		{"eyj"},
 		{"xai-"},
+		{"cfat_"},
+		{"cfut_"},
+		{"sbp_"},
+		{"sb_secret_"},
+		{"vcp_"},
+		{"r8_"},
+		{"pcsk_"},
+		{"tvly-"},
 	}
 	rulePrefilter = buildRulePrefilter()
 )
@@ -145,7 +153,7 @@ func appendUniqueInts(dst, src []int) []int {
 // trigger/keyword substring appears anywhere in text (ASCII case-insensitive).
 // Fast path uses fixed stack arrays so clean lines perform zero heap allocations.
 func (ac *asciiAC) matchRules(text string) (defHits, comHits []int) {
-	var defSeen uint64 // len(DefaultRules) == 20 < 64
+	var defSeen uint64 // len(DefaultRules) == 28 < 64
 	var comSeen [4]uint64
 	state := int32(0)
 	for i := 0; i < len(text); i++ {

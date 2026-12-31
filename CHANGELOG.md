@@ -2,6 +2,13 @@
 
 All notable changes to `agentir` are documented here.
 
+## [0.11.0] - 2026-12-31
+
+### Added
+- **Modern platform & AI token rules (`internal/leakcheck/leakcheck.go`, `prefilter.go`):** added 8 `DefaultRules` + Aho-Corasick triggers (`cloudflare_account_token`, `cloudflare_user_token`, `supabase_access_token`, `supabase_secret_key`, `vercel_token`, `replicate_api_token`, `pinecone_api_key`, `tavily_api_key`; 28 default + 218 community = 246 total rules), matching `agenttap v0.12.0`.
+- **Expanded URL query/fragment redaction & sensitive agent config paths (`internal/parsers/types.go`):** redact `session_token`, `bot_token`, `oauth_token`, `webhook_secret`, `private_key`, `code_verifier`, `client_assertion`, and `x-amz-credential`; flag references to `.gemini/{settings.json,antigravity/mcp_config.json}`, `.copilot/mcp-config.json`, `.config/zed/settings.json`, `.amazonq/mcp.json`, `.opencode/opencode.json(c)`, `opencode.json(c)`, `.roo/mcp.json`, `.kilocode/`, and `.config/goose/{secrets,config}.yaml`.
+- **Expanded workspace AI rules scanner (`internal/parsers/workspace_rules.go`):** added `opencode.json(c)`, `.opencode/opencode.json(c)`, `.goosehints`, `.amazonq/rules/*.md`, and `.kilocode/rules/*.md`.
+
 ## [0.10.1] - 2026-12-29
 
 ### Added

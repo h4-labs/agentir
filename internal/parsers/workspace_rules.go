@@ -37,6 +37,11 @@ func ParseWorkspaceRules(root, workspace string) ([]ArtifactRecord, []Finding) {
 			".clinerules",
 			".roorules",
 			".aider.conf.yml",
+			"opencode.json",
+			"opencode.jsonc",
+			".opencode/opencode.json",
+			".opencode/opencode.jsonc",
+			".goosehints",
 		} {
 			candidates = append(candidates, filepath.Join(base, filepath.FromSlash(exact)))
 		}
@@ -49,6 +54,8 @@ func ParseWorkspaceRules(root, workspace string) ([]ArtifactRecord, []Finding) {
 			filepath.Join(base, ".windsurf", "rules", "*.md"),
 			filepath.Join(base, ".clinerules", "*.md"),
 			filepath.Join(base, ".roo", "rules", "*.md"),
+			filepath.Join(base, ".amazonq", "rules", "*.md"),
+			filepath.Join(base, ".kilocode", "rules", "*.md"),
 		)...)
 
 		for _, p := range candidates {
