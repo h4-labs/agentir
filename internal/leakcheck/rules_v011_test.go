@@ -6,7 +6,7 @@ import (
 )
 
 func TestV011ModernPlatformAndAITokens(t *testing.T) {
-	if len(DefaultRules) != 28 {
+	if len(DefaultRules) != 33 {
 		t.Fatalf("expected 28 DefaultRules (got %d)", len(DefaultRules))
 	}
 	if len(defaultTriggers) != len(DefaultRules) {

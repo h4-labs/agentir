@@ -144,3 +144,39 @@ func FuzzScanText(f *testing.F) {
 		}
 	})
 }
+
+func TestScanTextDetectsV0120AIAndInfraTokens(t *testing.T) {
+	samples := []struct {
+		wantKind string
+		token    string
+	}{
+		{"cerebras_api_key", "csk-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4"},
+		{"together_api_key", "tgp_v1_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-xy"},
+		{"wandb_api_key", "wandb_v1_" + "9f8e7d6c5b4a32109876543210fedcbaAbCdEfGh"},
+		{"neon_api_key", "napi_" + "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6a7b8c9d0"},
+		{"voyage_api_key", "pa-" + "ZyXwVuTsRqPoNmLkJiHgFeDcBa0123456789_-abcd"},
+	}
+	for _, tc := range samples {
+		t.Run(tc.wantKind, func(t *testing.T) {
+			hits := ScanText("KEY=" + tc.token)
+			found := false
+			for _, h := range hits {
+				if h.Kind == tc.wantKind {
+					found = true
+					if strings.Contains(h.Mask, tc.token[len(tc.token)-8:]) {
+						t.Fatalf("mask leaked suffix for %s: %q", tc.wantKind, h.Mask)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("expected %s match, got %+v", tc.wantKind, hits)
+			}
+		})
+	}
+	if len(ScanText("KEY="+"csk-"+"short")) != 0 {
+		t.Fatal("expected short cerebras placeholder not to match")
+	}
+	if TotalRuleCount() != 251 {
+		t.Fatalf("expected 251 total rules, got %d", TotalRuleCount())
+	}
+}

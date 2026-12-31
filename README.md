@@ -15,7 +15,7 @@ agentir leakcheck --repo .         # flag keys removed from git but still presen
 agentir leakcheck --format attest  # emit clean/dirty JSON attestation (agentir.leakcheck.attestation/v1)
 ```
 
-It pairs 246 rules (218 RE2-compiled from [`gitleaks/gitleaks`](THIRD_PARTY_NOTICES.md) MIT plus 28 AI/platform patterns) with a read-only SQLite3 carver covering B-tree freeblocks, unallocated leaf gaps, UTF-16LE pages, orphan `-wal` files, and `PERSIST` rollback journals. Findings are deduplicated by 12-hex SHA-256 prefix with rotation links and a non-destructive `VACUUM` scrub plan.
+It pairs 251 rules (218 RE2-compiled from [`gitleaks/gitleaks`](THIRD_PARTY_NOTICES.md) MIT plus 33 AI/platform patterns) with a read-only SQLite3 carver covering B-tree freeblocks, unallocated leaf gaps, UTF-16LE pages, orphan `-wal` files, and `PERSIST` rollback journals. Findings are deduplicated by 12-hex SHA-256 prefix with rotation links and a non-destructive `VACUUM` scrub plan.
 
 ### `agentir leakcheck` vs `grep`, `rg`, `betterleaks`, and `sqlite3` (10-Run Median/p95)
 
@@ -74,10 +74,10 @@ scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
 scoop install h4-labs/agentir
 
 # Go
-go install github.com/h4-labs/agentir/cmd/agentir@v0.11.0
+go install github.com/h4-labs/agentir/cmd/agentir@v0.12.0
 
 # Verify SLSA build provenance on downloaded release binaries
-gh attestation verify agentir_v0.11.0_linux_amd64 --owner h4-labs
+gh attestation verify agentir_v0.12.0_linux_amd64 --owner h4-labs
 ```
 
 ## Quick Start
