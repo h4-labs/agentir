@@ -82,7 +82,7 @@ func TestRenderHTMLSelfContainedAndXSSSafe(t *testing.T) {
 		},
 	}
 
-	htmlOut, err := RenderHTML(caseRep, recon, "0.10.1")
+	htmlOut, err := RenderHTML(caseRep, recon, "0.11.0")
 	if err != nil {
 		t.Fatalf("RenderHTML failed: %v", err)
 	}

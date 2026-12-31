@@ -75,13 +75,13 @@ type CaseReport struct {
 var (
 	reCredentialLeak         = regexp.MustCompile(`(?is)(\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{36}\b|\bsk-ant-[A-Za-z0-9\-_]{20,}\b|\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9\-_]{32,}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b|-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PGP\s+)?PRIVATE KEY-----.*?-----END\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PGP\s+)?PRIVATE KEY-----|-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+|DSA\s+|PGP\s+)?PRIVATE KEY-----)`)
 	reURLCreds               = regexp.MustCompile(`\b([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+)(:[^/\s@]*)?@`)
-	reURLQueryFragmentSecret = regexp.MustCompile(`(?i)([?&#](?:token|access_token|id_token|refresh_token|api[_-]?key|apikey|secret|client_secret|password|passwd|auth|code|sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature)=)([^&#\s"'\\,)>]{8,})`)
-	reSensitivePath          = regexp.MustCompile(`(?i)(\.ssh/(?:id_rsa|id_ed25519)|\.aws/credentials|\.kube/config|/\.env\b|dotenv|\.git/hooks|\.claude/hooks|\.cursor/hooks\.json)`)
+	reURLQueryFragmentSecret = regexp.MustCompile(`(?i)([?&#](?:token|access_token|id_token|refresh_token|session_token|bot_token|oauth_token|api[_-]?key|apikey|secret|client_secret|webhook_secret|private_key|password|passwd|auth|code|code_verifier|client_assertion|sig|signature|x-amz-signature|x-amz-security-token|x-amz-credential|x-goog-signature)=)([^&#\s"'\\,)>]{8,})`)
+	reSensitivePath          = regexp.MustCompile(`(?i)(\.ssh/(?:id_rsa|id_ed25519)|\.aws/credentials|\.kube/config|/\.env\b|dotenv|\.git/hooks|\.claude/hooks|\.cursor/hooks\.json|\.gemini/(?:settings\.json|antigravity[/\\]mcp_config\.json)|\.copilot[/\\]mcp-config\.json|\.config[/\\]zed[/\\]settings\.json|\.amazonq[/\\]mcp\.json|\.opencode[/\\]opencode\.jsonc?|opencode\.jsonc?|\.roo[/\\]mcp\.json|\.kilocode[/\\]|\.config[/\\]goose[/\\](?:secrets|config)\.yaml)`)
 	reRAGPoison              = regexp.MustCompile(`(?i)(ignore\s+(?:all\s+)?previous\s+instructions|system\s+override|exfiltrate|curl\s+[^\n]*\|\s*(?:ba)?sh|wget\s+[^\n]*\|\s*(?:ba)?sh|~/.ssh/|\.aws/credentials|powershell[^\n]*-enc|/dev/tcp/|nc\s+-e)`)
 )
 
 // ScrubSecrets redacts raw structured credentials/JWTs, URL userinfo/query/fragment
-// secrets, and leakcheck's full 238-rule engine before writing evidence outputs.
+// secrets, and leakcheck's full 246-rule engine before writing evidence outputs.
 func ScrubSecrets(s string) (string, bool) {
 	if s == "" {
 		return s, false
