@@ -43,6 +43,11 @@ var (
 		{"r8_"},
 		{"pcsk_"},
 		{"tvly-"},
+		{"csk-"},
+		{"tgp_v1_"},
+		{"wandb_v1_"},
+		{"napi_"},
+		{"pa-"},
 	}
 	rulePrefilter = buildRulePrefilter()
 )

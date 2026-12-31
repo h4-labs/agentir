@@ -273,6 +273,46 @@ var DefaultRules = []SecretRule{
 		RotateURL: "https://app.tavily.com/",
 		Group:     1,
 	},
+	{
+		Kind:      "cerebras_api_key",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(csk-[A-Za-z0-9]{40,})`),
+		MaskLen:   8,
+		RotateURL: "https://cloud.cerebras.ai/",
+		Group:     1,
+	},
+	{
+		Kind:      "together_api_key",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(tgp_v1_[A-Za-z0-9_-]{32,})`),
+		MaskLen:   11,
+		RotateURL: "https://api.together.ai/settings/api-keys",
+		Group:     1,
+	},
+	{
+		Kind:      "wandb_api_key",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(wandb_v1_[A-Za-z0-9]{32,})`),
+		MaskLen:   13,
+		RotateURL: "https://wandb.ai/authorize",
+		Group:     1,
+	},
+	{
+		Kind:      "neon_api_key",
+		Severity:  "CRITICAL",
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(napi_[A-Za-z0-9]{50,})`),
+		MaskLen:   9,
+		RotateURL: "https://console.neon.tech/app/settings/api-keys",
+		Group:     1,
+	},
+	{
+		Kind:      "voyage_api_key",
+		Severity:  "HIGH",
+		Regex:     regexp.MustCompile(`(?:^|[^A-Za-z0-9])(pa-[A-Za-z0-9_-]{36,})`),
+		MaskLen:   7,
+		RotateURL: "https://dash.voyageai.com/api-keys",
+		Group:     1,
+	},
 }
 
 // Exposure represents one redacted credential occurrence on disk.
