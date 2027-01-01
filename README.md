@@ -74,10 +74,10 @@ scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
 scoop install h4-labs/agentir
 
 # Go
-go install github.com/h4-labs/agentir/cmd/agentir@v0.13.0
+go install github.com/h4-labs/agentir/cmd/agentir@v0.14.0
 
 # Verify SLSA build provenance on downloaded release binaries
-gh attestation verify agentir_v0.13.0_linux_amd64 --owner h4-labs
+gh attestation verify agentir_v0.14.0_linux_amd64 --owner h4-labs
 ```
 
 ## Quick Start
