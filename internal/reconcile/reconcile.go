@@ -158,9 +158,13 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 	}
 
 	var endpointUnicodeFiles []string
+	var endpointSecretFiles []string
 	for _, f := range endpoint.Findings {
 		if f.RuleID == "AGENTIR-UNICODE-001" || f.RuleID == "AGENTIR-RULES-BACKDOOR-001" {
 			endpointUnicodeFiles = append(endpointUnicodeFiles, f.File)
+		}
+		if strings.Contains(f.RuleID, "SECRET") || strings.Contains(f.RuleID, "CRED") || strings.Contains(f.RuleID, "LEAK") {
+			endpointSecretFiles = append(endpointSecretFiles, f.File)
 		}
 	}
 
@@ -168,6 +172,9 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 	liveCountByTool := make(map[string]int)
 	var carvedRecords []parsers.ArtifactRecord
 	for _, r := range endpoint.Records {
+		if r.RedactedSecret && r.SourceFile != "" {
+			endpointSecretFiles = append(endpointSecretFiles, r.SourceFile)
+		}
 		if r.RecoveredDel {
 			rep.EndpointCarved++
 			carvedRecords = append(carvedRecords, r)
@@ -345,6 +352,54 @@ func Reconcile(wireStream io.Reader, hmacKey []byte, endpoint *parsers.CaseRepor
 			}
 			rep.Discrepancies = append(rep.Discrepancies, Discrepancy{
 				RuleID:               "RECON-WIRE-UNICODE-001",
+				WireRuleID:           wv.RuleID,
+				Severity:             sev,
+				ToolName:             wv.ToolName,
+				SessionID:            wv.SessionID,
+				WireEventTime:        wv.TimeISO,
+				EndpointSource:       epSrc,
+				EndpointCorroborated: corroborated,
+				Detail:               detail,
+			})
+		case "MCP-2026-PROTO-001", "MCP-2026-PROTO-002":
+			sev := "HIGH"
+			if !wv.Blocked || wv.RuleID == "MCP-2026-PROTO-001" {
+				sev = "CRITICAL"
+			}
+			state := "blocked on wire"
+			if !wv.Blocked {
+				state = "not blocked on wire"
+			}
+			detail := fmt.Sprintf("agenttap reported %s (%s): %s", wv.RuleID, state, wv.Detail)
+			rep.Discrepancies = append(rep.Discrepancies, Discrepancy{
+				RuleID:        "RECON-WIRE-DOWNGRADE-001",
+				WireRuleID:    wv.RuleID,
+				Severity:      sev,
+				ToolName:      wv.ToolName,
+				SessionID:     wv.SessionID,
+				WireEventTime: wv.TimeISO,
+				Detail:        detail,
+			})
+		case "MCP-2026-CACHE-001", "MCP-2026-CACHE-002":
+			corroborated := wv.RuleID == "MCP-2026-CACHE-001" && len(endpointSecretFiles) > 0
+			epSrc := ""
+			if corroborated {
+				epSrc = endpointSecretFiles[0]
+			}
+			sev := "HIGH"
+			if wv.RuleID == "MCP-2026-CACHE-001" || !wv.Blocked || corroborated {
+				sev = "CRITICAL"
+			}
+			state := "blocked on wire"
+			if !wv.Blocked {
+				state = "not blocked on wire"
+			}
+			detail := fmt.Sprintf("agenttap reported %s (%s): %s", wv.RuleID, state, wv.Detail)
+			if corroborated {
+				detail += " (cross-layer corroborated by endpoint secret/redaction finding)"
+			}
+			rep.Discrepancies = append(rep.Discrepancies, Discrepancy{
+				RuleID:               "RECON-WIRE-CACHELEAK-001",
 				WireRuleID:           wv.RuleID,
 				Severity:             sev,
 				ToolName:             wv.ToolName,

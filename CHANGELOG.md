@@ -2,6 +2,26 @@
 
 All notable changes to `agentir` are documented here.
 
+## [0.15.0] - 2027-01-01
+
+### Added
+- **MCP `2026-07-28` wire-violation reconciliation (`internal/reconcile/reconcile.go`):** correlates `agenttap v0.17.0` findings `MCP-2026-PROTO-001/002` (`RECON-WIRE-DOWNGRADE-001`) and `MCP-2026-CACHE-001/002` (`RECON-WIRE-CACHELEAK-001`, cross-layer corroborated against endpoint secret/redaction findings).
+
+## [0.14.0] - 2027-01-01
+
+### Added
+- `agentir diff --format sarif|junit` exports (`OASIS SARIF 2.1.0` and strict XML-escaped JUnit XML).
+
+## [0.13.0] - 2026-12-31
+
+### Added
+- `agentir diff` (`agentir-diff/v1`) multiset diff engine and zero-script Delta SVG.
+
+## [0.12.0] - 2026-12-31
+
+### Added
+- Extended `leakcheck` ruleset (`251` total rules) and URL query/fragment redaction parity.
+
 ## [0.11.0] - 2026-12-31
 
 ### Added

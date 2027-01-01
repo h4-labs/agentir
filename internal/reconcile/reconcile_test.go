@@ -230,3 +230,91 @@ func TestReconcile_BlockedWireCallExecutedOnDiskIsShadowBypass(t *testing.T) {
 		t.Fatalf("expected RECON-SHADOW-001 when wire blocked shell_exec yet disk recorded it, got %+v", rep.Discrepancies)
 	}
 }
+
+func TestReconcile_MCP2026DowngradeAndCacheLeak(t *testing.T) {
+	key := []byte("reconcile-hmac-key")
+	var buf bytes.Buffer
+	ow := telemetry.NewOCSFWriter(&buf, key)
+	events := []telemetry.OCSFEvent{
+		{
+			Time:         time.Now().UTC().UnixMilli(),
+			TimeISO:      time.Now().UTC().Format(time.RFC3339),
+			ClassUID:     2004,
+			ClassName:    "Detection Finding",
+			CategoryUID:  2,
+			ActivityName: "mcp.tool_call",
+			SeverityID:   5,
+			Severity:     "Critical",
+			Action:       "Allowed",
+			MCP: telemetry.OCSFMCPContext{
+				EventType: "mcp.tool_call",
+				Transport: "streamable_http",
+				Direction: "client->server",
+				Method:    "tools/call",
+				ToolName:  "read_cfg",
+				SessionID: "sess-2026",
+			},
+			Violations: []telemetry.Violation{{
+				RuleID:   "MCP-2026-PROTO-001",
+				Severity: "CRITICAL",
+				Title:    "MCP Mid-Session Protocol Downgrade Detected",
+				Detail:   "session downgraded 2026-07-28 -> 2025-11-25",
+			}},
+		},
+		{
+			Time:         time.Now().UTC().UnixMilli(),
+			TimeISO:      time.Now().UTC().Format(time.RFC3339),
+			ClassUID:     2004,
+			ClassName:    "Detection Finding",
+			CategoryUID:  2,
+			ActivityName: "mcp.tool_response",
+			SeverityID:   5,
+			Severity:     "Critical",
+			Action:       "Redacted",
+			MCP: telemetry.OCSFMCPContext{
+				EventType: "mcp.tool_response",
+				Transport: "streamable_http",
+				Direction: "server->client",
+				ToolName:  "get_secret",
+				SessionID: "sess-2026",
+			},
+			Violations: []telemetry.Violation{{
+				RuleID:   "MCP-2026-CACHE-001",
+				Severity: "CRITICAL",
+				Title:    "Shared-Cache Secret Exposure (cacheScope: public)",
+				Detail:   "cacheScope=public on DLP-redacted response",
+			}},
+		},
+	}
+	for _, ev := range events {
+		if err := ow.WriteEvent(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ep := &parsers.CaseReport{
+		Records: []parsers.ArtifactRecord{
+			{Agent: "claude_code", ToolName: "read_cfg", SourceFile: "s1.jsonl"},
+			{Agent: "claude_code", RedactedSecret: true, SourceFile: "secrets.jsonl"},
+		},
+	}
+	rep, err := Reconcile(bytes.NewReader(buf.Bytes()), key, ep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawDowngrade, sawCacheLeak bool
+	for _, d := range rep.Discrepancies {
+		if d.RuleID == "RECON-WIRE-DOWNGRADE-001" && d.WireRuleID == "MCP-2026-PROTO-001" && d.Severity == "CRITICAL" {
+			sawDowngrade = true
+		}
+		if d.RuleID == "RECON-WIRE-CACHELEAK-001" && d.WireRuleID == "MCP-2026-CACHE-001" && d.EndpointCorroborated && d.EndpointSource == "secrets.jsonl" {
+			sawCacheLeak = true
+		}
+	}
+	if !sawDowngrade {
+		t.Fatalf("expected RECON-WIRE-DOWNGRADE-001, got %+v", rep.Discrepancies)
+	}
+	if !sawCacheLeak {
+		t.Fatalf("expected RECON-WIRE-CACHELEAK-001 with EndpointCorroborated=true, got %+v", rep.Discrepancies)
+	}
+}
+

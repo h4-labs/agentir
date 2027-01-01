@@ -55,7 +55,7 @@ Run `python3 bench/headtohead_bench.py --bin ./agentir --runs 10` (raw JSON/CSV 
   - **Amazon Q Developer:** Collects `.aws/amazonq/` configs, `mcp.json`, agent definitions, history files, and carves `data.sqlite3` / `*.db` stores across Windows, macOS, and Linux.
   - **Trae AI IDE:** Collects `.trae/` (`mcp.json`, `hooks.json`, `rules/*`), `settings.json`, logs, and VS Code-layout `state.vscdb` across Windows, macOS, and Linux.
 - **Cross-Layer Reconciliation & Offline HTML Dossier:**
-  - `agentir reconcile --wire <ocsf.jsonl> --endpoint <case.json>` verifies wire OCSF SHA-256/HMAC integrity (single `chain_uid`), detects unlogged host executions or partial proxy bypasses (`RECON-SHADOW-001`) plus complete or partial log wiping (`RECON-WIPE-001`, corroborated by carved deleted records), and correlates `agenttap v0.12.0` wire security violations across both requests and responses: `MCP-ARG-SSRF-001` (`RECON-WIRE-SSRF-001`), `MCP-RESP-UNI-001` (`RECON-WIRE-UNICODE-001`, cross-layer corroborated against endpoint Unicode/rules findings), and unblocked generic violations (`RECON-WIRE-VIOLATION-001`).
+  - `agentir reconcile --wire <ocsf.jsonl> --endpoint <case.json>` verifies wire OCSF SHA-256/HMAC integrity (single `chain_uid`), detects unlogged host executions or partial proxy bypasses (`RECON-SHADOW-001`) plus complete or partial log wiping (`RECON-WIPE-001`, corroborated by carved deleted records), and correlates `agenttap v0.17.0` wire security violations across both requests and responses: `MCP-ARG-SSRF-001` (`RECON-WIRE-SSRF-001`), `MCP-RESP-UNI-001` (`RECON-WIRE-UNICODE-001`, cross-layer corroborated against endpoint Unicode/rules findings), `MCP-2026-PROTO-001/002` (`RECON-WIRE-DOWNGRADE-001`), `MCP-2026-CACHE-001/002` (`RECON-WIRE-CACHELEAK-001`, corroborated against endpoint secret/redaction findings), and unblocked generic violations (`RECON-WIRE-VIOLATION-001`).
   - `agentir report --case <case.json> [--reconcile <recon.json>] --out dossier.html` renders a zero-CDN, XSS-escaped dark-mode HTML DFIR dossier displaying `Wire Blocked`, `Wire Violations`, `wireRuleId`, and `ENDPOINT_CORROBORATED` badges with live search and severity/agent filters.
 - **Workspace AI Rules Backdoor Scanner & Emoji-Safe Unicode Tag Decoder (`internal/parsers/workspace_rules.go`):**
   - Scans repo/workspace instruction files (`.cursorrules`, `.cursor/rules/*.{mdc,md}`, `CLAUDE.md`, `.claude/{CLAUDE.md,commands/*.md,rules/*.md}`, `AGENTS.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.windsurfrules`, `.windsurf/rules/*.md`, `.clinerules`, `.clinerules/*.md`, `opencode.json(c)`, `.opencode/opencode.json(c)`, `.goosehints`, `.amazonq/rules/*.md`, `.kilocode/rules/*.md`, `.roorules`, `.roo/rules/*.md`, `.aider.conf.yml`) with a 2 MiB cap and symlink rejection for `AGENTIR-RULES-BACKDOOR-001` (hidden tag/bidi smuggling, shell-pipe, or exfiltration directives) and `AGENTIR-SECRET-ACCESS-001`.
@@ -74,10 +74,10 @@ scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
 scoop install h4-labs/agentir
 
 # Go
-go install github.com/h4-labs/agentir/cmd/agentir@v0.14.0
+go install github.com/h4-labs/agentir/cmd/agentir@v0.15.0
 
 # Verify SLSA build provenance on downloaded release binaries
-gh attestation verify agentir_v0.14.0_linux_amd64 --owner h4-labs
+gh attestation verify agentir_v0.15.0_linux_amd64 --owner h4-labs
 ```
 
 ## Quick Start
