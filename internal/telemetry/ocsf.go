@@ -22,10 +22,11 @@ var ProductVersion = "0.12.0"
 
 // Violation mirrors agenttap's deterministic violation block for unified OCSF ingestion.
 type Violation struct {
-	RuleID   string `json:"rule_id"`
-	Severity string `json:"severity"`
-	Title    string `json:"title"`
-	Detail   string `json:"detail"`
+	RuleID      string `json:"rule_id"`
+	Severity    string `json:"severity"`
+	Title       string `json:"title"`
+	Detail      string `json:"detail"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // SigmaMatch matches agenttap's Sigma telemetry attachment.

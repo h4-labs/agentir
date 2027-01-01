@@ -2,6 +2,11 @@
 
 All notable changes to `agentir` are documented here.
 
+## [0.15.1] - 2027-01-01
+
+### Fixed
+- Added missing `Violation.Fingerprint` (`json:"fingerprint,omitempty"`) field to `internal/telemetry.OCSFEvent` so `agentir reconcile` and `verify-chain` preserve exact SHA-256 hash-chain parity with unmodified `agenttap` OCSF `1.3` events containing DLP violation fingerprints (eliminates false-positive `RECON-CHAIN-TAMPER` alerts on `seq >= 2`).
+
 ## [0.15.0] - 2027-01-01
 
 ### Added
