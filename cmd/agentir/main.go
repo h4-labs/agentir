@@ -16,7 +16,7 @@ import (
 	"github.com/h4-labs/agentir/internal/telemetry"
 )
 
-var version = "0.12.0"
+var version = "0.13.0"
 
 func main() {
 	telemetry.ProductVersion = version
@@ -43,6 +43,8 @@ func main() {
 		os.Exit(runReconcile(os.Args[2:]))
 	case "report":
 		os.Exit(runReport(os.Args[2:]))
+	case "diff":
+		os.Exit(runDiff(os.Args[2:]))
 	case "version", "-v", "--version":
 		fmt.Printf("agentir %s\n", version)
 	case "help", "-h", "--help":
@@ -64,6 +66,7 @@ Usage:
   agentir collect [flags]                        Collect, carve, redact secrets, and hunt across 17 groups (19 AI coding agents)
   agentir reconcile --wire <f> --endpoint <f>    Correlate agenttap wire OCSF against endpoint CaseReport
   agentir report --case <f> [--reconcile <f>]    Render zero-CDN interactive HTML DFIR dossier
+  agentir diff <base.json> <head.json> [flags]   Compare two CaseReport JSON snapshots (summary|json|md|svg)
   agentir carve-sqlite --db <file> [flags]       Read-only B-Tree, freelist, unallocated, WAL, and -journal SQLite carver
   agentir audit-rag --db <memory.sqlite>         Audit OpenClaw/agent local SQLite RAG memory for prompt poisoning
   agentir verify-chain --ocsf <file>             Verify record_integrity SHA-256 / HMAC chain
